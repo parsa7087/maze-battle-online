@@ -117,6 +117,18 @@ function safeInput(value) {
   };
 }
 
+function safeMoveInput(value) {
+  const input = value && typeof value === "object" ? value : {};
+  return {
+    u: input.u === true,
+    d: input.d === true,
+    l: input.l === true,
+    r: input.r === true,
+    m: clamp(input.m, 0, 1, 0),
+    a: clamp(input.a, -Math.PI, Math.PI, 0),
+  };
+}
+
 function safePose(value) {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray(value.tanks) || value.tanks.length < 2) return null;
   const tanks = value.tanks.slice(0, 2).map((tank) => {
@@ -130,7 +142,11 @@ function safePose(value) {
       vy: clamp(tank.vy, -2000, 2000, 0),
     };
   });
-  return tanks.every(Boolean) ? { tanks, ...(Number.isFinite(value.t) && { t: value.t }) } : null;
+  return tanks.every(Boolean) ? {
+    tanks,
+    ...(Number.isFinite(value.t) && { t: value.t }),
+    ...(Number.isSafeInteger(value.moveSeq) && { moveSeq: clamp(value.moveSeq, 0, 2_000_000_000, 0) }),
+  } : null;
 }
 
 function safeDiagnostics(value) {
@@ -152,6 +168,7 @@ function safeDiagnostics(value) {
     superseded: Math.round(clamp(value.superseded, 0, 10000, 0)),
     stale: Math.round(clamp(value.stale, 0, 10000, 0)),
     rtt: clamp(value.rtt, 0, 60000, 0),
+    moveRtt: clamp(value.moveRtt, 0, 60000, 0),
     jitter: clamp(value.jitter, 0, 60000, 0),
     bufferMs: clamp(value.bufferMs, 0, 1000, 0),
     prediction: value.prediction === true,
@@ -484,7 +501,7 @@ export class GameRoom extends DurableObject {
       server.serializeAttachment({ slot, rateStart: Date.now(), rateCount: 0 });
       this.ctx.acceptWebSocket(server, [`p${slot}`]);
 
-      this.send(server, { type: "welcome", slot, protocol: 4 });
+      this.send(server, { type: "welcome", slot, protocol: 5 });
       for (const peerSlot of [0, 1]) {
         const online = this.ctx.getWebSockets(`p${peerSlot}`).length > 0;
         this.send(server, { type: "presence", slot: peerSlot, online });
@@ -576,6 +593,18 @@ export class GameRoom extends DurableObject {
       const profile = safeProfile(data.profile);
       this.setState(`profile:${slot}`, profile);
       this.broadcast({ type: "profile", senderSlot: slot, profile, serverTime: now }, socket);
+      return;
+    }
+
+    if (data.type === "move") {
+      if (slot !== 1 || !this.getState("gameStart") || !Number.isSafeInteger(data.seq) || data.seq <= 0) return;
+      this.broadcast({
+        type: "move",
+        senderSlot: slot,
+        seq: Math.min(2_000_000_000, data.seq),
+        data: safeMoveInput(data.data),
+        serverTime: now,
+      }, socket);
       return;
     }
 

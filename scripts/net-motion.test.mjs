@@ -48,6 +48,17 @@ for (const [name, options] of Object.entries({
   if (!options.stall && !options.jitter) assert.ok(result.unevenPct < 15 && result.frozenPct === 0, `${name}: uneven motion`);
 }
 
+const localLine = createTimeline();
+for (let t = 0; t < 5000; t += 1000 / 30) localLine.push(truth(t), t, t + 65);
+for (let now = 5065; now < 7065; now += 1000 / 60) {
+  localLine.sample(now, 1 / 60, { minDelay: 10, maxDelay: 30, maxAhead: 0 });
+}
+assert.ok(localLine.delay <= 30.1, "local authoritative view caps interpolation delay at 30ms");
+const defaultLine = createTimeline();
+for (let t = 0; t < 5000; t += 50) defaultLine.push(truth(t), t, t + 65);
+defaultLine.sample(5065, 1 / 60);
+assert.ok(defaultLine.delay >= 60, "remote-player interpolation keeps its normal safety buffer");
+
 const line = createTimeline();
 for (let t = 0; t < 50000; t += 50) line.push(truth(t), t, t + 40);
 assert.equal(line.push(truth(49000), 49000, 50100), false);
