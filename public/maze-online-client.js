@@ -71,6 +71,26 @@
     badge.hidden = !visible;
   }
 
+  // Optional lightweight diagnostics: append ?netdebug=1 to the game URL.
+  function startNetDebug() {
+    if (!new URLSearchParams(location.search).has('netdebug')) return;
+    const box = document.createElement('pre');
+    box.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:99;pointer-events:none;margin:0;padding:6px;background:rgba(0,0,0,.7);color:#7f7;font:11px monospace;direction:ltr';
+    document.body.append(box);
+    let last = performance.now();
+    const frame = (time) => {
+      stats.frames++;
+      if (time - last > 25) stats.slow++;
+      last = time;
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    setInterval(() => {
+      box.textContent = `${NET.slot === 0 ? 'HOST' : 'GUEST'} fps ${stats.frames} (slow ${stats.slow})\nping ${NET.ping ?? '-'}ms\nsnap/s ${stats.snapshot} pose/s ${stats.pose}\nsuperseded/s ${stats.superseded}\napply max ${stats.applyMs.toFixed(1)}ms\nKB/s ${(stats.chars / 1024).toFixed(1)}`;
+      for (const key of Object.keys(stats)) stats[key] = 0;
+    }, 1000);
+  }
+
   function serverBase() {
     const field = $id('onServer');
     const raw = (field?.value || localStorage.getItem(LS_SERVER) || DEFAULT_SERVER).trim();
@@ -200,6 +220,7 @@
       socket.onmessage = (event) => {
         if (NET.ws !== socket) return;
         let packet;
+        stats.chars += typeof event.data === 'string' ? event.data.length : 0;
         try { packet = JSON.parse(event.data); } catch { return; }
         onPacket(packet);
       };
@@ -239,6 +260,7 @@
   }
 
   function onPacket(packet) {
+    if (packet.type !== 'snapshot' && packet.type !== 'pose' && packet.type !== 'pong') flushState();
     if (packet.type === 'welcome') {
       if (Number(packet.slot) !== NET.slot) return;
       if (Number(packet.protocol) !== 4) {
@@ -335,17 +357,20 @@
       return;
     }
     if (packet.type === 'snapshot') {
-      if (NET.active && (NET.slot === 1 || NET.resuming)) applySnapshot(packet.data);
+      if (NET.active && NET.slot === 1 && !NET.restoring) queueState(packet.data);
+      else if (NET.active && (NET.slot === 1 || NET.resuming)) applySnapshot(packet.data);
       return;
     }
     if (packet.type === 'pose') {
-      if (NET.active && NET.slot === 1 && Number(packet.senderSlot) === 0) applyPose(packet.data);
+      if (NET.active && NET.slot === 1 && Number(packet.senderSlot) === 0) { stats.pose++; applyPose(packet.data); }
       return;
     }
     if (packet.type === 'roundNext') {
       if (NET.active && NET.slot === 1 && Number.isInteger(packet.seed)) {
         NET.rngState = (packet.seed >>> 0) || 1;
         NET.allowRoundAdvance = true;
+        resetGuestView();
+        NET.hudKey = '';
         try { nextRound(); } catch { NET.allowRoundAdvance = false; }
       }
       return;
@@ -425,6 +450,8 @@
   function beginGame(payload) {
     if (NET.gameStarted || !payload || !Array.isArray(payload.picks) || payload.picks.length !== 2) return;
     NET.gameStarted = true;
+    NET.hudKey = '';
+    resetGuestView();
     NET.startPending = false;
     NET.active = true;
     NET.selectionStarted = false;
@@ -505,15 +532,67 @@
     J[slot].a = Math.max(-Math.PI, Math.min(Math.PI, Number(data.a) || 0));
   }
 
+  // Guest visual sync: retain the newest host state and apply it once per frame.
+  const inbox = { snapshot: null, frame: 0, rx: 0, seq: 0, targets: [null, null] };
+  const now = () => performance.now();
+  const stats = { snapshot: 0, pose: 0, superseded: 0, applyMs: 0, chars: 0, frames: 0, slow: 0 };
+
+  function queueState(data) {
+    stats.snapshot++;
+    if (inbox.snapshot) stats.superseded++;
+    inbox.snapshot = data;
+    inbox.seq = ++inbox.rx;
+    if (!inbox.frame) inbox.frame = requestAnimationFrame(flushState);
+  }
+
+  function flushState() {
+    if (inbox.frame) cancelAnimationFrame(inbox.frame);
+    inbox.frame = 0;
+    const snapshot = inbox.snapshot;
+    inbox.snapshot = null;
+    if (!snapshot || !NET.active) return;
+    const started = now();
+    applySnapshot(snapshot, inbox.seq);
+    stats.applyMs = Math.max(stats.applyMs, now() - started);
+  }
+
+  function resetGuestView() {
+    if (inbox.frame) cancelAnimationFrame(inbox.frame);
+    Object.assign(inbox, { snapshot: null, frame: 0, targets: [null, null] });
+  }
+
+  function setTarget(index, state, seq = ++inbox.rx) {
+    if (![state.x, state.y, state.a].every(Number.isFinite)) return;
+    if (inbox.targets[index]?.seq > seq) return;
+    inbox.targets[index] = { seq, x: state.x, y: state.y, a: state.a, vx: Number(state.vx) || 0, vy: Number(state.vy) || 0, at: now() };
+  }
+
+  function guestStep(delta) {
+    const time = now();
+    const blend = 1 - Math.exp(-delta * 20);
+    for (let index = 0; index < 2; index++) {
+      const tank = tanks[index];
+      const target = inbox.targets[index];
+      if (!tank || !target || !tank.alive) continue;
+      const ahead = Math.min(0.1, Math.max(0, (time - target.at) / 1000));
+      const x = target.x + target.vx * ahead;
+      const y = target.y + target.vy * ahead;
+      const k = Math.hypot(x - tank.x, y - tank.y) > 80 ? 1 : blend;
+      tank.x += (x - tank.x) * k;
+      tank.y += (y - tank.y) * k;
+      tank.a += Math.atan2(Math.sin(target.a - tank.a), Math.cos(target.a - tank.a)) * k;
+    }
+  }
+
   function applyPose(data) {
     if (!data || !Array.isArray(data.tanks) || data.tanks.length < 2) return;
     for (let index = 0; index < 2; index++) {
       const state = data.tanks[index];
       const tank = tanks[index];
       if (!state || !tank) continue;
-      for (const field of ['x', 'y', 'a', 'vx', 'vy']) {
-        if (Number.isFinite(state[field])) tank[field] = state[field];
-      }
+      if (Number.isFinite(state.vx)) tank.vx = state.vx;
+      if (Number.isFinite(state.vy)) tank.vy = state.vy;
+      setTarget(index, state);
     }
   }
 
@@ -549,6 +628,7 @@
   }
 
   function stopTimers() {
+    resetGuestView();
     for (const key of ['inputTimer', 'snapshotTimer', 'poseTimer', 'pingTimer']) {
       if (NET[key]) clearInterval(NET[key]);
       NET[key] = 0;
@@ -634,7 +714,7 @@
     send({ type: 'snapshot', data: snapshot });
   }
 
-  function applySnapshot(data) {
+  function applySnapshot(data, seq) {
     if (!data || !Array.isArray(data.tanks)) return;
     NET.applyingRemote = true;
     try {
@@ -650,7 +730,11 @@
       data.tanks.forEach((state, index) => {
         if (tanks[index] && state) {
           const tank = tanks[index];
-          Object.assign(tank, state);
+          if (NET.slot === 1 && !NET.restoring && state.alive) {
+            const { x, y, a, px, py, pa, lx, ly, ...rest } = state;
+            Object.assign(tank, rest);
+            setTarget(index, state, seq);
+          } else Object.assign(tank, state);
           if (previousAlive[index] && !tank.alive && NET.slot !== 0) {
             wreck(tank);
             scorch(tank.x, tank.y);
@@ -697,7 +781,8 @@
         startCine(winner);
       }
       if (typeof syncOnlineEnvironment === 'function') syncOnlineEnvironment(0.1);
-      hud();
+      const hudKey = JSON.stringify([score, round_, tanks.map((tank) => [tank.i, tank.wp, tank.card])]);
+      if (hudKey !== NET.hudKey) { NET.hudKey = hudKey; hud(); }
       if (NET.restoring) { NET.restoring = false; NET.resuming = false; }
     } finally { NET.applyingRemote = false; }
   }
@@ -771,8 +856,8 @@
     const originalUpdate = update;
     update = function (delta) {
       if (!NET.active) return originalUpdate(delta);
-      // The host alone advances gameplay. The guest only renders snapshots.
-      if (NET.slot !== 0) return;
+      // The host alone advances gameplay. The guest only renders host state.
+      if (NET.slot !== 0) { guestStep(delta); return; }
       NET.inSimulation = true;
       try { return withGameRandom(() => originalUpdate(delta)); }
       finally { NET.inSimulation = false; }
@@ -999,6 +1084,7 @@
   }
 
   function installUi() {
+    startNetDebug();
     setServerField();
     $id('onServerSave')?.addEventListener('click', saveServer);
     $id('onGo').onclick = roomAction;
