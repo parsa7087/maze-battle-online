@@ -46,6 +46,10 @@ assert.match(worker, /rateCount > 150/, 'rate limit tolerates a short network st
 assert.match(client, /function sendPose\(\)/, 'host publishes a separate movement-transform packet');
 assert.match(client, /timelines\[index\]\.sample\(time, dt\)/, 'guest renders timestamped movement through interpolation');
 assert.match(client, /function predictOwn\(tank, target, dt, time\)/, 'guest predicts only its own movement locally');
+assert.ok(client.includes('function observeNetworkTiming(packet)'), 'jitter is estimated from server-stamped packet arrivals');
+assert.ok(client.includes("send({ type: 'diagnostics', data: diag })"), 'debug mode sends a one-second telemetry sample');
+assert.ok(client.includes("packet.type === 'diagnostics'"), 'client receives peer metrics');
+assert.ok(client.includes('PEER fps -- (no recent telemetry)'), 'debug panel displays a separate peer FPS line');
 assert.doesNotMatch(client, /shot\.x \+=|shot\.y \+=/, 'guest movement path does not advance projectile simulation');
 assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\)/, 'movement transforms are sent on a dedicated timer');
 assert.match(client, /packet\.type === 'pose'[\s\S]*?applyPose\(packet\.data\)/, 'guest applies host movement transforms');
@@ -66,6 +70,8 @@ assert.match(worker, /acceptWebSocket/, 'room server accepts hibernatable WebSoc
 assert.match(worker, /api_rates/, 'API rate limits are persisted in SQLite');
 assert.match(worker, /f: input\.f === true/, 'server validates held-fire input');
 assert.match(worker, /function safePose\(value\)/, 'server has a dedicated movement-pose sanitizer');
+assert.match(worker, /function safeDiagnostics\(value\)/, 'server allowlists diagnostic numeric fields');
+assert.match(worker, /data.type === "diagnostics"[\s\S]*?lastDiagnosticsAt/, 'diagnostic relay is rate-limited per socket');
 assert.match(worker, /data\.type === "pose"[\s\S]*?slot !== 0/, 'only the authoritative host can relay movement poses');
 assert.match(worker, /Array\.isArray\(value\.meteors\)/, 'server sanitizes meteor snapshots');
 assert.match(worker, /this\.setState\(\"paused\", false\)/, 'server resumes the room when both authenticated peers reconnect');
@@ -102,9 +108,9 @@ try {
 // Exercise the real protocol sanitizers without needing Cloudflare's runtime.
 const workerForUnitTest = worker
   .replace('import { DurableObject } from "cloudflare:workers";', 'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }')
-  + '\nexport { safeInput, safePose, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
+  + '\nexport { safeInput, safePose, safeDiagnostics, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
 const workerModuleUrl = `data:text/javascript;base64,${Buffer.from(workerForUnitTest).toString('base64')}`;
-const { safeInput, safePose, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
+const { safeInput, safePose, safeDiagnostics, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
 
 const cleanInput = safeInput({ u: true, d: 1, m: 4, a: 10, f: true, injected: 'ignored' });
 assert.deepEqual(cleanInput, { u: true, d: false, l: false, r: false, m: 1, a: Math.PI, f: true });
@@ -123,6 +129,21 @@ assert.deepEqual(cleanPose, {
   ],
 });
 assert.equal(safePose({ tanks: [{ x: "120", y: 240, a: 0 }, {}] }), null);
+const cleanDiagnostics = safeDiagnostics({
+  fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
+  updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
+  messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
+  rtt: 48, jitter: 5.5, bufferMs: 115, prediction: true, injected: "ignored",
+});
+assert.deepEqual(cleanDiagnostics, {
+  fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
+  updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
+  messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
+  rtt: 48, jitter: 5.5, bufferMs: 115, prediction: true,
+});
+assert.equal(safeDiagnostics({ fps: "60", frameAvg: 16 }), null);
+assert.equal(safeDiagnostics({ fps: 900, frameAvg: 9000 }).fps, 240);
+assert.equal(safeDiagnostics({ fps: 900, frameAvg: 9000 }).frameAvg, 1000);
 const boundedPose = safePose({
   tanks: [
     { x: 9000, y: -9000, a: Math.PI * 3, vx: 9000, vy: -9000 },

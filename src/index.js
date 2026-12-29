@@ -133,6 +133,31 @@ function safePose(value) {
   return tanks.every(Boolean) ? { tanks, ...(Number.isFinite(value.t) && { t: value.t }) } : null;
 }
 
+function safeDiagnostics(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (!Number.isFinite(value.fps) || !Number.isFinite(value.frameAvg)) return null;
+  return {
+    fps: clamp(value.fps, 0, 240, 0),
+    frameAvg: clamp(value.frameAvg, 0, 1000, 0),
+    frameP95: clamp(value.frameP95, 0, 1000, 0),
+    frameMax: clamp(value.frameMax, 0, 5000, 0),
+    slow: Math.round(clamp(value.slow, 0, 1000, 0)),
+    updateMs: clamp(value.updateMs, 0, 1000, 0),
+    drawMs: clamp(value.drawMs, 0, 1000, 0),
+    parseMs: clamp(value.parseMs, 0, 1000, 0),
+    applyMs: clamp(value.applyMs, 0, 1000, 0),
+    messages: Math.round(clamp(value.messages, 0, 10000, 0)),
+    snapshot: Math.round(clamp(value.snapshot, 0, 1000, 0)),
+    pose: Math.round(clamp(value.pose, 0, 1000, 0)),
+    superseded: Math.round(clamp(value.superseded, 0, 10000, 0)),
+    stale: Math.round(clamp(value.stale, 0, 10000, 0)),
+    rtt: clamp(value.rtt, 0, 60000, 0),
+    jitter: clamp(value.jitter, 0, 60000, 0),
+    bufferMs: clamp(value.bufferMs, 0, 1000, 0),
+    prediction: value.prediction === true,
+  };
+}
+
 function scalarFields(value, fields) {
   const result = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return result;
@@ -567,6 +592,18 @@ export class GameRoom extends DurableObject {
       const pose = safePose(data.data);
       if (!pose) return;
       this.broadcast({ type: "pose", senderSlot: slot, data: pose, serverTime: now }, socket);
+      return;
+    }
+
+    if (data.type === "diagnostics") {
+      if (!this.getState("gameStart")) return;
+      const lastDiagnosticsAt = Number(attachment.lastDiagnosticsAt) || 0;
+      if (now - lastDiagnosticsAt < 750) return;
+      const diagnostics = safeDiagnostics(data.data);
+      if (!diagnostics) return;
+      attachment.lastDiagnosticsAt = now;
+      socket.serializeAttachment(attachment);
+      this.broadcast({ type: "diagnostics", senderSlot: slot, data: diagnostics, serverTime: now }, socket);
       return;
     }
 
