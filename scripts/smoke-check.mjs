@@ -8,9 +8,13 @@ const html = await readFile(new URL('../public/index.html', import.meta.url), 'u
 const client = await readFile(new URL('../public/maze-online-client.js', import.meta.url), 'utf8');
 const worker = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
 const wrangler = await readFile(new URL('../wrangler.toml', import.meta.url), 'utf8');
+const assetHeaders = await readFile(new URL('../public/_headers', import.meta.url), 'utf8');
 const readme = await readFile(new URL('../README-fa.md', import.meta.url), 'utf8');
 
 // UI and online protocol wiring.
+assert.match(wrangler, /run_worker_first\s*=\s*false/, 'static assets are served before the Worker by default');
+assert.match(assetHeaders, /^\/maze-online-client\.js\s*\n\s+Cache-Control:\s*public,\s*max-age=3600/im, 'browser can reuse the versioned online client for one hour');
+assert.match(html, /maze-online-client\.js\?v=\d+/, 'online client URL is versioned to avoid stale cached scripts');
 assert.match(html, /id="online"/, 'existing online room dialog is retained');
 assert.match(html, /id="onServer"/, 'server URL setting exists');
 assert.match(html, /maze-online-client\.js/, 'online client is loaded');
