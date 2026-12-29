@@ -1,0 +1,146 @@
+import { readFile, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { strict as assert } from 'node:assert';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8');
+const client = await readFile(new URL('../public/maze-online-client.js', import.meta.url), 'utf8');
+const worker = await readFile(new URL('../src/index.js', import.meta.url), 'utf8');
+const wrangler = await readFile(new URL('../wrangler.toml', import.meta.url), 'utf8');
+const readme = await readFile(new URL('../README-fa.md', import.meta.url), 'utf8');
+
+// UI and online protocol wiring.
+assert.match(html, /id="online"/, 'existing online room dialog is retained');
+assert.match(html, /id="onServer"/, 'server URL setting exists');
+assert.match(html, /maze-online-client\.js/, 'online client is loaded');
+assert.match(html, /function powers\(d\)/, 'original pickup gameplay loop remains present');
+assert.match(html, /function paintItem\(it/, 'pickup visuals can be updated from remote snapshots');
+assert.match(html, /function syncOnlineMeteors\(states\)/, 'meteor visuals can be reconciled from snapshots');
+assert.match(html, /function syncOnlineWalls\(states\)/, 'destructible walls can be reconciled from snapshots');
+
+// Host-authoritative simulation: only slot zero runs gameplay update.
+assert.match(client, /update = function \(delta\)[\s\S]*?if \(NET\.slot !== 0\) return;/, 'guest does not advance independent gameplay simulation');
+assert.match(client, /f: !!keys\[p\.k\[4\]\] \|\| !!j\.f/, 'held keyboard/touch fire is included in guest input');
+assert.match(client, /keys\[control\.k\[index\]\] = 1/, 'online keydown preserves held key state');
+assert.match(client, /keys\[control\.k\[index\]\] = 0/, 'online keyup clears held key state');
+assert.match(client, /meteors: meteors\.slice/, 'host snapshots include meteor state');
+assert.match(client, /champ: Number\.isInteger\(champ\?\.i\)/, 'host snapshots include match champion identity');
+assert.match(client, /mapSeed: NET\.roundSeed >>> 0/, 'snapshots retain the deterministic map seed for the active round');
+assert.match(client, /NET\.restoring && Number\.isInteger\(data\.mapSeed\)/, 'refresh recovery rebuilds the exact active round map');
+assert.match(client, /NET\.lastPongAt = Date\.now\(\)/, 'heartbeat timeout starts counting immediately after socket open');
+assert.match(client, /previousAlive\[index\] && !tank\.alive/, 'guest recreates tank destruction visuals from authoritative state');
+assert.match(client, /previousOver <= 1\.5 && over > 1\.5 && !cine/, 'guest restores the round result card when receiving the end state');
+assert.match(client, /type: 'roundNext', seed: NET\.rngState >>> 0/, 'round transitions carry the authoritative random seed');
+assert.match(client, /NET\.rngState = \(packet\.seed >>> 0\) \|\| 1/, 'guest restores the next-round seed before map generation');
+assert.match(client, /function restoreLobbyProfile\(\)/, 'same-tab lobby recovery restores the player profile');
+assert.match(client, /const originalOpt = opt/, 'host map/rule changes are persisted for lobby recovery');
+assert.match(client, /syncOnlineEnvironment\(0\.1\)/, 'guest updates map weather visuals from snapshots');
+assert.match(client, /type: 'snapshot'/, 'host publishes snapshots');
+assert.match(client, /NET\.startPending = true/, 'host waits for server start acknowledgement');
+assert.match(client, /type === 'gameStartRejected'/, 'client handles rejected start attempts');
+assert.match(client, /NET\.peerOnline\[1\]/, 'host start path checks peer presence');
+assert.doesNotMatch(client, /addEventListener\(['"]beforeunload['"]/, 'refresh does not send an explicit room-leave packet');
+assert.doesNotMatch(client, /fixedStep\s*=\s*1\s*\/\s*30/, 'removed the unsound second fixed-step simulation');
+
+// Server-side validation, persistence and recovery.
+assert.match(worker, /class RoomDirectory extends DurableObject/, 'room directory Durable Object exists');
+assert.match(worker, /class GameRoom extends DurableObject/, 'per-room Durable Object exists');
+assert.match(worker, /url\.pathname === "\/maze-battle\.html"/, 'legacy game entry URL is routed to the packaged index page');
+assert.match(worker, /type: "welcome", slot, protocol: 4/, 'server advertises protocol v4');
+assert.match(client, /Number\(packet\.protocol\) !== 4/, 'client rejects incompatible room protocol versions');
+assert.match(worker, /acceptWebSocket/, 'room server accepts hibernatable WebSockets');
+assert.match(worker, /api_rates/, 'API rate limits are persisted in SQLite');
+assert.match(worker, /f: input\.f === true/, 'server validates held-fire input');
+assert.match(worker, /Array\.isArray\(value\.meteors\)/, 'server sanitizes meteor snapshots');
+assert.match(worker, /this\.setState\(\"paused\", false\)/, 'server resumes the room when both authenticated peers reconnect');
+assert.match(worker, /lastSnapshotPersistAt >= 500/, 'snapshot recovery persistence is throttled while live relay remains frequent');
+assert.match(worker, /Number\.isInteger\(data\.seed\)/, 'server validates round-transition seeds');
+assert.match(worker, /"mapSeed"/, 'server snapshots preserve the active round map seed');
+assert.match(worker, /seed: \(data\.seed >>> 0\) \|\| 1/, 'server relays a sanitized authoritative round seed');
+assert.match(worker, /this\.send\(socket, \{ type: "gameStartRejected"/, 'server reports rejected starts to the host');
+assert.match(worker, /this\.broadcast\(\{ type: "gameStart"[\s\S]*?\}\);/, 'server broadcasts accepted start to both players');
+assert.match(worker, /const snapshot = this\.getState\("snapshot"\);[\s\S]*?this\.send\(server, \{ type: "snapshot"/, 'reconnecting clients receive the latest stored snapshot');
+assert.match(wrangler, /new_sqlite_classes = \["RoomDirectory", "GameRoom"\]/, 'SQLite Durable Object migration is configured');
+assert.match(readme, /میزبانِ بازی شبیه‌سازی مسابقه را اجرا می‌کند/, 'documentation explains the actual authority model');
+assert.match(readme, /تست واقعی دو دستگاه/, 'documentation does not overstate what static checks prove');
+
+// Parse every inline script embedded in the full game HTML, not only the online bridge.
+const temp = await mkdtemp(join(tmpdir(), 'maze-battle-check-'));
+try {
+  const scriptMatches = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)];
+  let checkedInlineScripts = 0;
+  for (let index = 0; index < scriptMatches.length; index++) {
+    const body = scriptMatches[index][2];
+    if (!body.trim()) continue;
+    const file = join(temp, `inline-${index}.js`);
+    await writeFile(file, body, 'utf8');
+    const result = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8' });
+    assert.equal(result.status, 0, `inline HTML script ${index} parses: ${result.stderr || result.stdout}`);
+    checkedInlineScripts++;
+  }
+  assert.ok(checkedInlineScripts >= 4, 'expected multiple inline game scripts to be checked');
+} finally {
+  await rm(temp, { recursive: true, force: true });
+}
+
+// Exercise the real protocol sanitizers without needing Cloudflare's runtime.
+const workerForUnitTest = worker
+  .replace('import { DurableObject } from "cloudflare:workers";', 'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }')
+  + '\nexport { safeInput, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
+const workerModuleUrl = `data:text/javascript;base64,${Buffer.from(workerForUnitTest).toString('base64')}`;
+const { safeInput, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
+
+const cleanInput = safeInput({ u: true, d: 1, m: 4, a: 10, f: true, injected: 'ignored' });
+assert.deepEqual(cleanInput, { u: true, d: false, l: false, r: false, m: 1, a: Math.PI, f: true });
+
+const cleanProfile = safeProfile({ tank: 99, ready: true, cfg: { h: 9999, m: 7, w: 99, unknown: 1 } });
+assert.equal(cleanProfile.tank, 14);
+assert.equal(cleanProfile.ready, true);
+assert.equal(cleanProfile.cfg.h, 995);
+assert.equal(cleanProfile.cfg.m, 7);
+assert.equal('unknown' in cleanProfile.cfg, false);
+
+const start = safeGameStart({ picks: [2, 4], seed: 123, cfg: { m: 3, w: 10 } });
+assert.deepEqual(start.picks, [2, 4]);
+assert.equal(start.seed, 123);
+assert.equal(safeGameStart({ picks: [2], seed: 123 }), null);
+
+const snapshot = safeSnapshot({
+  tanks: [{ x: 15, hp: 100, alive: true, rammed: [0, 1], injected: { bad: true } }, { x: 20, hp: 100 }],
+  shots: [{ id: 8, x: 42, w: 'heavy', injected: 'bad' }],
+  barrels: [{ id: 3, x: 7, y: 9, fuse: 1 }],
+  walls: [[1, 2, 30, 8, 2]],
+  items: [{ id: 5, k: 'hp', c: '#fff', x: 10, y: 11, t: 1 }],
+  meteors: [{ id: 6, x: 30, y: 40, t: 0.8, T: 1.4, size: 12 }],
+  score: [2, 1, 0], wind: [2, -2], msg: 'x'.repeat(250), champ: 1, rng: 99, mapSeed: 77,
+});
+assert.ok(snapshot);
+assert.equal(snapshot.tanks[0].x, 15);
+assert.equal('injected' in snapshot.tanks[0], false);
+assert.deepEqual(snapshot.tanks[0].rammed, [0, 1]);
+assert.equal(snapshot.shots[0].id, 8);
+assert.equal('injected' in snapshot.shots[0], false);
+assert.equal(snapshot.meteors[0].id, 6);
+assert.equal(snapshot.champ, 1);
+assert.equal(snapshot.mapSeed, 77);
+assert.deepEqual(snapshot.wind, [1, -1]);
+assert.equal(snapshot.msg.length, 180);
+
+const manyShots = Array.from({ length: 100 }, (_, id) => ({
+  id, x: 1, y: 2, vx: 3, vy: 4, age: 5, i: 0, c: 'x'.repeat(80), w: 'y'.repeat(80),
+  dm: 1, tri: 1, fan: 1, noself: 1, z: 1, vz: 1, spin: 1, wob: 1, life: 1, dead: 1, spent: 1, safe: 1, rico: 1,
+}));
+const boundedSnapshot = safeSnapshot({ tanks: [{}, {}], shots: manyShots });
+assert.ok(boundedSnapshot);
+assert.ok(new TextEncoder().encode(JSON.stringify(boundedSnapshot)).byteLength < 48_000);
+assert.equal(boundedSnapshot.shots[0].c.length, 48, 'snapshot strings are length-limited');
+
+assert.deepEqual(await readJson(new Request('https://local.test', { method: 'POST', body: '{"ok":true}' })), { ok: true });
+await assert.rejects(
+  readJson(new Request('https://local.test', { method: 'POST', body: 'x'.repeat(5000) }), 100),
+  /BODY_TOO_LARGE/,
+  'streaming JSON reader rejects oversized request bodies',
+);
+
+console.log('Maze Battle online checks passed (syntax, protocol, sanitizer and HTML scripts).');

@@ -1,0 +1,14 @@
+{
+  "name": "maze-battle-online",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --ip 0.0.0.0",
+    "deploy": "wrangler deploy",
+    "check": "node --check src/index.js && node --check public/maze-online-client.js && node scripts/smoke-check.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
