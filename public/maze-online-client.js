@@ -82,21 +82,37 @@
     let last = performance.now(), times = [];
     const frame = (time) => { times.push(time - last); last = time; requestAnimationFrame(frame); };
     requestAnimationFrame(frame);
-    const avg = (key, count) => (stats[key] / Math.max(1, count)).toFixed(1);
+    const avg = (key, count) => Number((stats[key] / Math.max(1, count)).toFixed(1));
     setInterval(() => {
-      const sorted = times.sort((x, y) => x - y);
+      const sorted = times.filter(Number.isFinite).slice().sort((x, y) => x - y);
       const sum = sorted.reduce((x, y) => x + y, 0);
-      const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
+      const p95 = sorted[Math.min(Math.max(0, sorted.length - 1), Math.floor(sorted.length * 0.95))] || 0;
+      const frameAvg = sum / Math.max(1, sorted.length);
       const calls = typeof ren !== 'undefined' ? ren.info.render.calls : '-';
+      const diag = {
+        fps: sorted.length * 1000 / (sum || 1), frameAvg, frameP95: p95, frameMax: sorted[sorted.length - 1] || 0,
+        slow: sorted.filter((x) => x > 25).length, updateMs: avg('updateMs', stats.updates), drawMs: avg('drawMs', stats.draws),
+        parseMs: avg('parseMs', stats.messages), applyMs: stats.applyMs, messages: stats.messages, snapshot: stats.snapshot,
+        pose: stats.pose, superseded: stats.superseded, stale: stats.stale, rtt: Number(NET.rtt) || 0,
+        jitter: networkJitter, bufferMs: Math.max(timelines[0].delay, timelines[1].delay), prediction: NET.slot === 1 && predictOn,
+      };
+      if (NET.active && NET.connected) send({ type: 'diagnostics', data: diag });
+      const peer = remoteDiagnostics;
+      const peerFresh = !!peer && Date.now() - peer.receivedAt < 3000;
+      const role = NET.slot === 0 ? 'HOST' : 'GUEST';
+      const peerLine = peerFresh
+        ? 'PEER ' + (peer.slot === 0 ? 'HOST' : 'GUEST') + ' fps ' + Number(peer.fps).toFixed(0) + ' avg ' + Number(peer.frameAvg).toFixed(1) + ' p95 ' + Number(peer.frameP95).toFixed(1)
+        : 'PEER fps -- (no recent telemetry)';
       box.textContent = [
-        `${NET.slot === 0 ? 'HOST' : 'GUEST'} fps ${(sorted.length * 1000 / (sum || 1)).toFixed(0)}`,
-        `frame avg ${(sum / (sorted.length || 1)).toFixed(1)} p95 ${p95.toFixed(1)} max ${(sorted[sorted.length - 1] || 0).toFixed(0)}ms`,
-        `slow(>25ms) ${sorted.filter((x) => x > 25).length}`,
-        `update ${avg('updateMs', stats.updates)} draw ${avg('drawMs', stats.draws)}ms calls ${calls}`,
-        `parse ${avg('parseMs', stats.messages)} apply max ${stats.applyMs.toFixed(1)}ms`,
-        `snap/s ${stats.snapshot} pose/s ${stats.pose} superseded ${stats.superseded} stale ${stats.stale}`,
-        `KB/s ${(stats.chars / 1024).toFixed(1)} rtt ${NET.rtt ? NET.rtt.toFixed(0) : '-'}ms`,
-        `jitter ${timelines[0].jitter.toFixed(0)} buffer ${timelines[0].delay.toFixed(0)}ms`,
+        role + ' fps ' + diag.fps.toFixed(0),
+        peerLine,
+        'frame avg ' + diag.frameAvg.toFixed(1) + ' p95 ' + diag.frameP95.toFixed(1) + ' max ' + diag.frameMax.toFixed(1) + 'ms',
+        'slow(>25ms) ' + diag.slow,
+        'update ' + diag.updateMs.toFixed(1) + ' draw ' + diag.drawMs.toFixed(1) + 'ms calls ' + calls,
+        'parse ' + diag.parseMs.toFixed(1) + ' apply max ' + diag.applyMs.toFixed(1) + 'ms',
+        'snap/s ' + diag.snapshot + ' pose/s ' + diag.pose + ' superseded ' + diag.superseded + ' stale ' + diag.stale,
+        'RTT ' + (diag.rtt ? diag.rtt.toFixed(0) : '-') + 'ms jitter~ ' + diag.jitter.toFixed(1) + 'ms buffer ' + diag.bufferMs.toFixed(0) + 'ms',
+        'prediction ' + (diag.prediction ? 'ON' : 'OFF'),
       ].join('\n');
       times = [];
       for (const key of Object.keys(stats)) stats[key] = 0;
@@ -275,6 +291,7 @@
   }
 
   function onPacket(packet) {
+    observeNetworkTiming(packet);
     if (packet.type !== 'snapshot' && packet.type !== 'pose' && packet.type !== 'pong') flushState();
     if (packet.type === 'welcome') {
       if (Number(packet.slot) !== NET.slot) return;
@@ -322,6 +339,13 @@
       } else if (peer !== NET.slot && packet.online && !NET.gameStarted) {
         status('هر دو بازیکن متصل شدند؛ اکنون تانک خودت را انتخاب کن.');
         maybeEnterGarage();
+      }
+      return;
+    }
+    if (packet.type === 'diagnostics') {
+      const from = Number(packet.senderSlot);
+      if (NET.active && (from === 0 || from === 1) && from !== NET.slot && packet.data && typeof packet.data === 'object') {
+        remoteDiagnostics = { ...packet.data, slot: from, receivedAt: Date.now() };
       }
       return;
     }
@@ -466,6 +490,9 @@
   function beginGame(payload) {
     if (NET.gameStarted || !payload || !Array.isArray(payload.picks) || payload.picks.length !== 2) return;
     NET.gameStarted = true;
+    remoteDiagnostics = null;
+    networkJitter = 0;
+    for (const key of Object.keys(networkTiming)) delete networkTiming[key];
     NET.hudKey = '';
     resetGuestView();
     NET.startPending = false;
@@ -552,6 +579,20 @@
   const inbox = { snapshot: null, frame: 0, rx: 0, seq: 0, targets: [null, null], confirmed: 0, last: 0 };
   const now = () => performance.now();
   const stats = { snapshot: 0, pose: 0, superseded: 0, stale: 0, applyMs: 0, chars: 0, messages: 0, parseMs: 0, updates: 0, updateMs: 0, draws: 0, drawMs: 0 };
+  const networkTiming = Object.create(null);
+  let networkJitter = 0;
+  let remoteDiagnostics = null;
+
+  function observeNetworkTiming(packet) {
+    if (!packet || !['pose', 'snapshot', 'input'].includes(packet.type) || !Number.isFinite(packet.serverTime)) return;
+    const received = now();
+    const previous = networkTiming[packet.type];
+    if (previous) {
+      const variation = Math.abs((received - previous.received) - (packet.serverTime - previous.server));
+      networkJitter += (Math.min(2000, variation) - networkJitter) * 0.125;
+    }
+    networkTiming[packet.type] = { received, server: packet.serverTime };
+  }
   const timelines = [NetMotion.createTimeline(), NetMotion.createTimeline()];
   const predictor = NetMotion.createPredictor();
   const predictOn = typeof location === 'undefined' || new URLSearchParams(location.search).get('predict') !== '0';
