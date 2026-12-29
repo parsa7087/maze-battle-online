@@ -24,9 +24,12 @@
         if (samples.length > 32) samples.shift();
         return true;
       },
-      sample(now, dt) {
+      sample(now, dt, options = {}) {
         if (!samples.length) return null;
-        const want = clamp(interval + jitter + 10, 60, 250);
+        const minDelay = Number.isFinite(options.minDelay) ? clamp(options.minDelay, 0, 250, 60) : 60;
+        const maxDelay = Number.isFinite(options.maxDelay) ? clamp(options.maxDelay, minDelay, 500, 250) : 250;
+        const maxAhead = Number.isFinite(options.maxAhead) ? clamp(options.maxAhead, 0, 250, 80) : 80;
+        const want = clamp(interval + jitter + 10, minDelay, maxDelay);
         delay += clamp(want - delay, -dt * 50, dt * 200);
         const t = lastT = Math.max(lastT, now - offset - delay);
         let i = samples.length - 1;
@@ -37,7 +40,7 @@
           const k = clamp((t - a.t) / (b.t - a.t), 0, 1);
           return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, a: a.a + turn(a.a, b.a) * k };
         }
-        const ahead = clamp(t - b.t, 0, 80) / 1000;
+        const ahead = clamp(t - b.t, 0, maxAhead) / 1000;
         return { x: b.x + b.vx * ahead, y: b.y + b.vy * ahead, a: b.a };
       },
     };

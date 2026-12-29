@@ -49,8 +49,15 @@
     inputTimer: 0,
     pingTimer: 0,
     profile: null,
+    moveTimer: 0,
+    moveSeq: 0,
+    lastMoveSeq: 0,
+    lastMoveInput: '',
+    lastMoveSentAt: 0,
+    moveRtt: 0,
   };
 
+  const pendingMoveTimes = new Map();
   const offlineP0 = P[0];
   const status = (text) => {
     const out = $id('onMsg');
@@ -94,6 +101,7 @@
         slow: sorted.filter((x) => x > 25).length, updateMs: avg('updateMs', stats.updates), drawMs: avg('drawMs', stats.draws),
         parseMs: avg('parseMs', stats.messages), applyMs: stats.applyMs, messages: stats.messages, snapshot: stats.snapshot,
         pose: stats.pose, superseded: stats.superseded, stale: stats.stale, rtt: Number(NET.rtt) || 0,
+        moveRtt: Number(NET.moveRtt) || 0,
         jitter: networkJitter, bufferMs: Math.max(timelines[0].delay, timelines[1].delay), prediction: NET.slot === 1 && predictOn,
       };
       if (NET.active && NET.connected) send({ type: 'diagnostics', data: diag });
@@ -111,7 +119,8 @@
         'update ' + diag.updateMs.toFixed(1) + ' draw ' + diag.drawMs.toFixed(1) + 'ms calls ' + calls,
         'parse ' + diag.parseMs.toFixed(1) + ' apply max ' + diag.applyMs.toFixed(1) + 'ms',
         'snap/s ' + diag.snapshot + ' pose/s ' + diag.pose + ' superseded ' + diag.superseded + ' stale ' + diag.stale,
-        'RTT ' + (diag.rtt ? diag.rtt.toFixed(0) : '-') + 'ms jitter~ ' + diag.jitter.toFixed(1) + 'ms buffer ' + diag.bufferMs.toFixed(0) + 'ms',
+        'RTT ' + (diag.rtt ? diag.rtt.toFixed(0) : '-') + 'ms move→pose ' + (diag.moveRtt ? diag.moveRtt.toFixed(0) : '-') + 'ms',
+        'jitter~ ' + diag.jitter.toFixed(1) + 'ms buffer ' + diag.bufferMs.toFixed(0) + 'ms',
         'prediction ' + (diag.prediction ? 'ON' : 'OFF'),
       ].join('\n');
       times = [];
@@ -295,7 +304,7 @@
     if (packet.type !== 'snapshot' && packet.type !== 'pose' && packet.type !== 'pong') flushState();
     if (packet.type === 'welcome') {
       if (Number(packet.slot) !== NET.slot) return;
-      if (Number(packet.protocol) !== 4) {
+      if (Number(packet.protocol) !== 5) {
         NET.connected = false;
         NET.intentionalClose = true;
         stopTimers();
@@ -383,6 +392,11 @@
     if (packet.type === 'input') {
       const from = Number(packet.senderSlot);
       if ((from === 0 || from === 1) && from !== NET.slot && NET.active) applyInput(from, packet.data);
+      return;
+    }
+    if (packet.type === 'move') {
+      const from = Number(packet.senderSlot);
+      if (from === 1 && NET.slot === 0 && NET.active) applyMoveInput(from, packet.data, packet.seq);
       return;
     }
     if (packet.type === 'action') {
@@ -515,6 +529,12 @@
       paused = false;
       NET.lastInput = '';
       NET.lastInputAt = 0;
+      NET.moveSeq = 0;
+      NET.lastMoveSeq = 0;
+      NET.lastMoveInput = '';
+      NET.lastMoveSentAt = 0;
+      NET.moveRtt = 0;
+      pendingMoveTimes.clear();
       $id('online').hidden = true;
       $id('garage').hidden = true;
       $id('maps').hidden = true;
@@ -562,17 +582,58 @@
     };
   }
 
+  function sendMoveInput(force = false) {
+    if (!NET.active || !NET.connected || NET.slot !== 1) return false;
+    const current = localInput();
+    const data = { u: current.u, d: current.d, l: current.l, r: current.r, m: current.m, a: current.a };
+    const encoded = JSON.stringify(data);
+    if (!force && encoded === NET.lastMoveInput) return false;
+    const seq = NET.moveSeq + 1;
+    const sentAt = performance.now();
+    if (!send({ type: 'move', seq, data })) return false;
+    NET.moveSeq = seq;
+    NET.lastMoveInput = encoded;
+    NET.lastMoveSentAt = sentAt;
+    pendingMoveTimes.set(seq, sentAt);
+    while (pendingMoveTimes.size > 64) pendingMoveTimes.delete(pendingMoveTimes.keys().next().value);
+    return true;
+  }
+
+  function scheduleMoveInput(force = false) {
+    if (!NET.active || !NET.connected || NET.slot !== 1) return;
+    if (force) {
+      if (NET.moveTimer) clearTimeout(NET.moveTimer);
+      NET.moveTimer = 0;
+      sendMoveInput(true);
+      return;
+    }
+    if (NET.moveTimer) return;
+    const wait = Math.max(0, 33 - (performance.now() - NET.lastMoveSentAt));
+    if (!wait) { sendMoveInput(); return; }
+    NET.moveTimer = setTimeout(() => {
+      NET.moveTimer = 0;
+      sendMoveInput();
+    }, wait);
+  }
+
   function applyInput(slot, data) {
     if (!data || !P[slot] || !J[slot]) return;
+    const p = P[slot];
+    keys[p.k[4]] = data.f ? 1 : 0;
+    J[slot].f = data.f ? 1 : 0;
+  }
+
+  function applyMoveInput(slot, data, seq) {
+    if (!data || !P[slot] || !J[slot]) return;
+    if (Number.isSafeInteger(seq) && seq <= NET.lastMoveSeq) return;
     const p = P[slot];
     keys[p.k[0]] = data.u ? 1 : 0;
     keys[p.k[1]] = data.d ? 1 : 0;
     keys[p.k[2]] = data.l ? 1 : 0;
     keys[p.k[3]] = data.r ? 1 : 0;
-    keys[p.k[4]] = data.f ? 1 : 0;
-    J[slot].f = data.f ? 1 : 0;
     J[slot].m = Math.max(0, Math.min(1, Number(data.m) || 0));
     J[slot].a = Math.max(-Math.PI, Math.min(Math.PI, Number(data.a) || 0));
+    if (Number.isSafeInteger(seq)) NET.lastMoveSeq = seq;
   }
 
   // Guest visual sync: interpolate timestamped host movement and predict only local movement.
@@ -652,7 +713,9 @@
       const tank = tanks[index];
       const target = inbox.targets[index];
       if (!tank || !target || !tank.alive) { if (index === NET.slot) predictor.reset(); continue; }
-      const view = (index === NET.slot && predictOwn(tank, target, dt, time)) || timelines[index].sample(time, dt);
+      const localNoPrediction = index === NET.slot && !predictOn;
+      const view = (index === NET.slot && predictOwn(tank, target, dt, time)) ||
+        timelines[index].sample(time, dt, localNoPrediction ? { minDelay: 10, maxDelay: 30, maxAhead: 0 } : undefined);
       if (!view) continue;
       tank.x = view.x;
       tank.y = view.y;
@@ -662,6 +725,14 @@
 
   function applyPose(data) {
     if (!data || !Array.isArray(data.tanks) || data.tanks.length < 2) return;
+    if (NET.slot === 1 && Number.isSafeInteger(data.moveSeq)) {
+      const sentAt = pendingMoveTimes.get(data.moveSeq);
+      if (sentAt !== undefined) {
+        const sample = Math.max(0, performance.now() - sentAt);
+        NET.moveRtt = NET.moveRtt ? NET.moveRtt + (sample - NET.moveRtt) * 0.2 : sample;
+        for (const seq of pendingMoveTimes.keys()) if (seq <= data.moveSeq) pendingMoveTimes.delete(seq);
+      }
+    }
     for (let index = 0; index < 2; index++) {
       const state = data.tanks[index];
       const tank = tanks[index];
@@ -677,7 +748,7 @@
     stopTimers();
     NET.inputTimer = setInterval(() => {
       if (!NET.active || !NET.connected || NET.slot !== 1) return;
-      const value = localInput();
+      const value = { f: localInput().f };
       const encoded = JSON.stringify(value);
       const now = Date.now();
       if (encoded !== NET.lastInput || now - NET.lastInputAt > 300) {
@@ -693,7 +764,7 @@
     // between the larger authoritative world snapshots.
     NET.poseTimer = setInterval(() => {
       if (NET.active && NET.connected && NET.slot === 0) sendPose();
-    }, 50);
+    }, 33);
     NET.pingTimer = setInterval(() => {
       if (!NET.connected) return;
       if (NET.lastPongAt && Date.now() - NET.lastPongAt > 25_000) {
@@ -702,6 +773,7 @@
       }
       send({ type: 'ping', echo: Date.now() });
     }, 8_000);
+    if (NET.active && NET.slot === 1) sendMoveInput(true);
   }
 
   function stopTimers() {
@@ -710,6 +782,8 @@
       if (NET[key]) clearInterval(NET[key]);
       NET[key] = 0;
     }
+    if (NET.moveTimer) clearTimeout(NET.moveTimer);
+    NET.moveTimer = 0;
   }
 
   const TANK_FIELDS = [
@@ -750,6 +824,7 @@
     if (!NET.active || !NET.connected || NET.slot !== 0 || tanks.length < 2) return;
     const pose = {
       t: Math.round(performance.now()),
+      moveSeq: Number.isSafeInteger(NET.lastMoveSeq) ? NET.lastMoveSeq : 0,
       tanks: tanks.slice(0, 2).map((tank) => ({
         x: Number(tank?.x),
         y: Number(tank?.y),
@@ -1083,6 +1158,7 @@
         // Keep the fire key state as well as dispatching the one-shot action.
         // Tanks with an automatic-fire power depend on the held key in update().
         keys[control.k[index]] = 1;
+        if (index < 4 && !event.repeat) scheduleMoveInput(true);
         if (index === 4 && !event.repeat) fire(NET.slot);
         return;
       }
@@ -1102,8 +1178,24 @@
         event.preventDefault();
         event.stopImmediatePropagation();
         keys[control.k[index]] = 0;
+        if (index < 4) scheduleMoveInput(true);
       }
     }, true);
+
+    const queuePadMove = (event) => {
+      if (!NET.active || NET.slot !== 1 || !event.target?.closest?.('.zone')) return;
+      scheduleMoveInput(event.type !== 'pointermove');
+    };
+    document.addEventListener('pointerdown', queuePadMove);
+    document.addEventListener('pointermove', queuePadMove);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+      document.addEventListener(type, queuePadMove);
+    }
+    window.addEventListener('blur', () => {
+      if (!NET.active || NET.slot !== 1) return;
+      if (J[1]) J[1].m = 0;
+      scheduleMoveInput(true);
+    });
   }
 
   function leaveOnline() {

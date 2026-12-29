@@ -65,11 +65,19 @@ assert.doesNotMatch(client, /fixedStep\s*=\s*1\s*\/\s*30/, 'removed the unsound 
 assert.match(worker, /class RoomDirectory extends DurableObject/, 'room directory Durable Object exists');
 assert.match(worker, /class GameRoom extends DurableObject/, 'per-room Durable Object exists');
 assert.match(worker, /url\.pathname === "\/maze-battle\.html"/, 'legacy game entry URL is routed to the packaged index page');
-assert.match(worker, /type: "welcome", slot, protocol: 4/, 'server advertises protocol v4');
-assert.match(client, /Number\(packet\.protocol\) !== 4/, 'client rejects incompatible room protocol versions');
+assert.match(worker, /type: "welcome", slot, protocol: 5/, 'server advertises protocol v5 for movement-only input');
+assert.match(client, /Number\(packet\.protocol\) !== 5/, 'client rejects incompatible room protocol versions');
+assert.match(client, /function sendMoveInput\(force = false\)/, 'guest sends movement independently from fire state');
+assert.match(client, /function applyMoveInput\(slot, data, seq\)/, 'host applies validated movement-only input');
+assert.match(client, /const value = \{ f: localInput\(\)\.f \}/, 'held-fire channel keeps its original polling cadence');
+assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\)\s*\}, 33\)/, 'host publishes movement poses at 30 Hz');
+assert.match(client, /moveRtt: Number\(NET\.moveRtt\)/, 'debug panel reports control-to-authoritative-pose RTT');
+assert.match(client, /minDelay: 10, maxDelay: 30, maxAhead: 0/, 'local prediction-off view uses a short buffer without forward extrapolation');
 assert.match(worker, /acceptWebSocket/, 'room server accepts hibernatable WebSockets');
 assert.match(worker, /api_rates/, 'API rate limits are persisted in SQLite');
 assert.match(worker, /f: input\.f === true/, 'server validates held-fire input');
+assert.match(worker, /function safeMoveInput\(value\)/, 'server allowlists directional/joystick movement fields separately from fire');
+assert.match(worker, /data.type === "move"[\s\S]*?slot !== 1/, 'only guest movement input is relayed to the host');
 assert.match(worker, /function safePose\(value\)/, 'server has a dedicated movement-pose sanitizer');
 assert.match(worker, /function safeDiagnostics\(value\)/, 'server allowlists diagnostic numeric fields');
 assert.match(worker, /data.type === "diagnostics"[\s\S]*?lastDiagnosticsAt/, 'diagnostic relay is rate-limited per socket');
@@ -109,12 +117,15 @@ try {
 // Exercise the real protocol sanitizers without needing Cloudflare's runtime.
 const workerForUnitTest = worker
   .replace('import { DurableObject } from "cloudflare:workers";', 'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }')
-  + '\nexport { safeInput, safePose, safeDiagnostics, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
+  + '\nexport { safeInput, safeMoveInput, safePose, safeDiagnostics, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
 const workerModuleUrl = `data:text/javascript;base64,${Buffer.from(workerForUnitTest).toString('base64')}`;
-const { safeInput, safePose, safeDiagnostics, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
+const { safeInput, safeMoveInput, safePose, safeDiagnostics, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
 
 const cleanInput = safeInput({ u: true, d: 1, m: 4, a: 10, f: true, injected: 'ignored' });
 assert.deepEqual(cleanInput, { u: true, d: false, l: false, r: false, m: 1, a: Math.PI, f: true });
+const cleanMoveInput = safeMoveInput({ u: true, d: false, l: true, r: false, m: 2, a: 9, f: true, injected: "ignored" });
+assert.deepEqual(cleanMoveInput, { u: true, d: false, l: true, r: false, m: 1, a: Math.PI });
+assert.equal("f" in cleanMoveInput, false, "movement-only channel cannot carry fire state");
 
 const cleanPose = safePose({
   tanks: [
@@ -122,25 +133,27 @@ const cleanPose = safePose({
     { x: -70, y: 90, a: -1, vx: 0, vy: 12 },
   ],
   shots: [{ shouldNotBeForwarded: true }],
+  moveSeq: 17,
 });
 assert.deepEqual(cleanPose, {
   tanks: [
     { x: 120, y: 240, a: 0.5, vx: 30, vy: -40 },
     { x: -70, y: 90, a: -1, vx: 0, vy: 12 },
   ],
+  moveSeq: 17,
 });
 assert.equal(safePose({ tanks: [{ x: "120", y: 240, a: 0 }, {}] }), null);
 const cleanDiagnostics = safeDiagnostics({
   fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
   updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
   messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
-  rtt: 48, jitter: 5.5, bufferMs: 115, prediction: true, injected: "ignored",
+  rtt: 48, moveRtt: 162, jitter: 5.5, bufferMs: 115, prediction: true, injected: "ignored",
 });
 assert.deepEqual(cleanDiagnostics, {
   fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
   updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
   messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
-  rtt: 48, jitter: 5.5, bufferMs: 115, prediction: true,
+  rtt: 48, moveRtt: 162, jitter: 5.5, bufferMs: 115, prediction: true,
 });
 assert.equal(safeDiagnostics({ fps: "60", frameAvg: 16 }), null);
 assert.equal(safeDiagnostics({ fps: 900, frameAvg: 9000 }).fps, 240);
