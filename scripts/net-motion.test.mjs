@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { strict as assert } from 'node:assert';
 import '../public/net-motion.js';
-const { createTimeline, createPredictor } = globalThis.NetMotion;
+const { createTimeline, createPredictor, estimateOneWayMs } = globalThis.NetMotion;
 
 const truth = (t) => ({ x: 175 * t / 1000, y: 60 * Math.abs((t / 700) % 2 - 1), a: 0, vx: 175, vy: ((t / 700) % 2 < 1 ? -1 : 1) * 85.7 });
 function run({ hz = 20, latency = 100, jitter = 0, stall = 0, fps = 60 }) {
@@ -66,8 +66,21 @@ assert.ok(line.size <= 32);
 assert.equal(line.push(truth(0), 0, 50200), true);
 assert.equal(line.size, 1);
 
+assert.ok(Math.abs(estimateOneWayMs(130, 1000 / 60) - 56.6667) < 0.01,
+  "130ms round-trip uses an approximately one-way pose age");
+assert.equal(estimateOneWayMs(10, 1000 / 60), 0, "negative one-way estimates clamp to zero");
+
 const env = { trn: 1, spd: 1, acc: 1, turnRate: 3, push: () => {} };
 const predictor = createPredictor();
-predictor.confirm({ x: 0, y: 0, a: 0 }, 0);
-assert.ok(predictor.step({ u: true }, 1 / 60, 16, env).x > 0);
+predictor.confirm({ x: 0, y: 0, a: 0, vx: 0, vy: 0, om: 0 }, 0);
+const firstPrediction = predictor.step({ u: true }, 1 / 60, 16, env);
+assert.ok(firstPrediction.x > 0);
+
+const reconciled = createPredictor();
+reconciled.confirm({ x: 0, y: 0, a: 0, vx: 0, vy: 0, om: 0 }, 0);
+reconciled.step({ u: false }, 1 / 60, 16, env);
+reconciled.confirm({ x: 0, y: 0, a: 0, vx: 120, vy: 0, om: 1 }, 16);
+const correctedMotion = reconciled.step({ u: false }, 1 / 60, 32, env);
+assert.ok(correctedMotion.vx > 0, "authoritative velocity corrects the local predictor");
+assert.ok(correctedMotion.om > 0, "authoritative angular velocity corrects local turning");
 console.log('net motion tests passed (simulation, not a two-device test)');
