@@ -786,8 +786,8 @@ function soundTick(){if(!AU||AU.c.state!='running')return;const c=AU.c,t=c.curre
  if(AU.mp!==play){AU.mp=play;vol()}
  if(AU.next<t)AU.next=t+.05;if(!mute&&cfg.mu>0)music(t+.25);else AU.next=t+.05;
  AU.eng.forEach((e,i)=>{const k=tanks[i],on=live&&k&&k.alive,v=on?Math.min(1,Math.hypot(k.vx,k.vy)/220+Math.abs(k.om||0)*.12):0,base=on?({cheetah:1.28,rhino:.7,falcon:1.08,dragon:.84,scorpion:1.04,wolf:1.18,bear:.76,crow:1.14,elephant:.66,simorgh:1})[k.spec.id]||.92:1;
-  e.out.gain.setTargetAtTime(on?.055+v*.075:0,t,.12);e.e.playbackRate.setTargetAtTime(base*(.72+v*.8),t,.22);e.lp.frequency.setTargetAtTime(300+v*900,t,.2);
-  e.tr.gain.setTargetAtTime(v>.05?v*.6:0,t,.08);e.k.playbackRate.setTargetAtTime(.45+v*.8,t,.12);if(on&&e.pan.pan)e.pan.pan.setTargetAtTime(Math.max(-.6,Math.min(.6,(k.x/W*2-1)*.6)),t,.1)});
+  e.out.gain.setTargetAtTime(on?.055+v*.075:0,t,.045);e.e.playbackRate.setTargetAtTime(base*(.72+v*.8),t,.07);e.lp.frequency.setTargetAtTime(300+v*900,t,.07);
+  e.tr.gain.setTargetAtTime(v>.05?v*.6:0,t,.035);e.k.playbackRate.setTargetAtTime(.45+v*.8,t,.055);if(on&&e.pan.pan)e.pan.pan.setTargetAtTime(Math.max(-.6,Math.min(.6,(k.x/W*2-1)*.6)),t,.05)});
  const th=Math.max(0,T.k),A_=AU.amb;A_.g.gain.setTargetAtTime(live?[.02,.1,.035][th]:0,t,.6);A_.f.frequency.setTargetAtTime([900,450,260][th],t,.5);A_.depth.gain.setTargetAtTime([200,230,80][th],t,.5);A_.water.gain.setTargetAtTime(live&&th==0?.05:0,t,.6);
  if(!live||cfg.fx<=0)return;
  if(th==0&&Math.random()<.005)fire_s('bird',R_(-.8,.8),t);if(th==2&&Math.random()<.03)fire_s('cricket',R_(-.8,.8),t,R_(.4,1));
@@ -3763,6 +3763,6 @@ el('onBack').onclick=()=>{el('online').hidden=true;el('menu').inert=false;el('on
 })();
 </script>
 <script src="./net-motion.js?v=2" defer></script>
-<script src="./maze-online-client.js?v=9" defer></script>
+<script src="./maze-online-client.js?v=10" defer></script>
 </body>
 </html>

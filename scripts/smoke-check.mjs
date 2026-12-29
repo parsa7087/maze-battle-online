@@ -15,6 +15,14 @@ const readme = await readFile(new URL('../README-fa.md', import.meta.url), 'utf8
 assert.match(wrangler, /run_worker_first\s*=\s*false/, 'static assets are served before the Worker by default');
 assert.match(assetHeaders, /^\/maze-online-client\.js\s*\n\s+Cache-Control:\s*public,\s*max-age=3600/im, 'browser can reuse the versioned online client for one hour');
 assert.match(html, /maze-online-client\.js\?v=\d+/, 'online client URL is versioned to avoid stale cached scripts');
+const soundTick = html.slice(html.indexOf('function soundTick('), html.indexOf("for(const ev of['pointerdown','keydown'])"));
+assert.match(soundTick, /e\.out\.gain\.setTargetAtTime\([^;]+,t,\.045\)/, 'engine gain responds with a shorter local audio ramp');
+assert.match(soundTick, /e\.e\.playbackRate\.setTargetAtTime\([^;]+,t,\.07\)/, 'engine pitch responds with a shorter local audio ramp');
+assert.match(soundTick, /e\.lp\.frequency\.setTargetAtTime\([^;]+,t,\.07\)/, 'engine tone responds with a shorter local audio ramp');
+assert.match(soundTick, /e\.tr\.gain\.setTargetAtTime\([^;]+,t,\.035\)/, 'track gain responds with a shorter local audio ramp');
+assert.match(soundTick, /e\.k\.playbackRate\.setTargetAtTime\([^;]+,t,\.055\)/, 'track rate responds with a shorter local audio ramp');
+assert.match(soundTick, /e\.pan\.pan\.setTargetAtTime\([^;]+,t,\.05\)/, 'engine panning follows movement faster');
+assert.match(html, /function fire_s\(/, 'one-shot audio synthesis remains present');
 assert.match(html, /id="online"/, 'existing online room dialog is retained');
 assert.match(html, /id="onServer"/, 'server URL setting exists');
 assert.match(html, /maze-online-client\.js/, 'online client is loaded');
@@ -50,6 +58,9 @@ assert.ok(client.includes('function observeNetworkTiming(packet)'), 'jitter is e
 assert.match(client, /if \(NET\.slot !== 0\) \{\s*const started = DEBUG \? performance\.now\(\) : 0;[\s\S]*?stats\.updates\+\+;/, 'guest interpolation time contributes to the measured update cost');
 assert.ok(client.includes("send({ type: 'diagnostics', data: diag })"), 'debug mode sends a one-second telemetry sample');
 assert.ok(client.includes("packet.type === 'diagnostics'"), 'client receives peer metrics');
+assert.ok(client.includes('audioBaseMs: audioBaseSupported ? audioContext.baseLatency * 1000 : 0'), 'debug panel measures local AudioContext base latency');
+assert.ok(client.includes('audioOutputMs: audioOutputSupported ? audioContext.outputLatency * 1000 : 0'), 'debug panel measures local audio output latency when supported');
+assert.ok(client.includes('PEER AUDIO --'), 'debug panel displays peer audio telemetry separately');
 assert.ok(client.includes('PEER fps -- (no recent telemetry)'), 'debug panel displays a separate peer FPS line');
 assert.doesNotMatch(client, /shot\.x \+=|shot\.y \+=/, 'guest movement path does not advance projectile simulation');
 assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\)/, 'movement transforms are sent on a dedicated timer');
@@ -80,6 +91,8 @@ assert.match(worker, /function safeMoveInput\(value\)/, 'server allowlists direc
 assert.match(worker, /data.type === "move"[\s\S]*?slot !== 1/, 'only guest movement input is relayed to the host');
 assert.match(worker, /function safePose\(value\)/, 'server has a dedicated movement-pose sanitizer');
 assert.match(worker, /function safeDiagnostics\(value\)/, 'server allowlists diagnostic numeric fields');
+assert.match(worker, /audioBaseMs: clamp\(value\.audioBaseMs/, 'server bounds AudioContext base-latency telemetry');
+assert.match(worker, /audioOutputMs: clamp\(value\.audioOutputMs/, 'server bounds AudioContext output-latency telemetry');
 assert.match(worker, /data.type === "diagnostics"[\s\S]*?lastDiagnosticsAt/, 'diagnostic relay is rate-limited per socket');
 assert.match(worker, /data\.type === "pose"[\s\S]*?slot !== 0/, 'only the authoritative host can relay movement poses');
 assert.match(worker, /Array\.isArray\(value\.meteors\)/, 'server sanitizes meteor snapshots');
@@ -147,13 +160,15 @@ const cleanDiagnostics = safeDiagnostics({
   fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
   updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
   messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
-  rtt: 48, moveRtt: 162, jitter: 5.5, bufferMs: 115, prediction: true, injected: "ignored",
+  rtt: 48, moveRtt: 162, audioRunning: true, audioBaseSupported: true, audioBaseMs: 12.5,
+  audioOutputSupported: true, audioOutputMs: 28.5, jitter: 5.5, bufferMs: 115, prediction: true, injected: "ignored",
 });
 assert.deepEqual(cleanDiagnostics, {
   fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
   updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
   messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
-  rtt: 48, moveRtt: 162, jitter: 5.5, bufferMs: 115, prediction: true,
+  rtt: 48, moveRtt: 162, audioRunning: true, audioBaseSupported: true, audioBaseMs: 12.5,
+  audioOutputSupported: true, audioOutputMs: 28.5, jitter: 5.5, bufferMs: 115, prediction: true,
 });
 assert.equal(safeDiagnostics({ fps: "60", frameAvg: 16 }), null);
 assert.equal(safeDiagnostics({ fps: 900, frameAvg: 9000 }).fps, 240);
