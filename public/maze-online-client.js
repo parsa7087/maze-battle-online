@@ -45,6 +45,7 @@
     updateAccumulator: 0,
     lastSnapshotAt: 0,
     snapshotTimer: 0,
+    poseTimer: 0,
     inputTimer: 0,
     pingTimer: 0,
     profile: null,
@@ -323,6 +324,10 @@
       if (NET.active && (NET.slot === 1 || NET.resuming)) applySnapshot(packet.data);
       return;
     }
+    if (packet.type === 'pose') {
+      if (NET.active && NET.slot === 1 && Number(packet.senderSlot) === 0) applyPose(packet.data);
+      return;
+    }
     if (packet.type === 'roundNext') {
       if (NET.active && NET.slot === 1 && Number.isInteger(packet.seed)) {
         NET.rngState = (packet.seed >>> 0) || 1;
@@ -486,6 +491,18 @@
     J[slot].a = Math.max(-Math.PI, Math.min(Math.PI, Number(data.a) || 0));
   }
 
+  function applyPose(data) {
+    if (!data || !Array.isArray(data.tanks) || data.tanks.length < 2) return;
+    for (let index = 0; index < 2; index++) {
+      const state = data.tanks[index];
+      const tank = tanks[index];
+      if (!state || !tank) continue;
+      for (const field of ['x', 'y', 'a', 'vx', 'vy']) {
+        if (Number.isFinite(state[field])) tank[field] = state[field];
+      }
+    }
+  }
+
   function startTimers() {
     stopTimers();
     NET.inputTimer = setInterval(() => {
@@ -502,6 +519,11 @@
     NET.snapshotTimer = setInterval(() => {
       if (NET.active && NET.connected && NET.slot === 0) sendSnapshot();
     }, 100);
+    // A compact transform-only stream keeps the guest's view smooth even
+    // between the larger authoritative world snapshots.
+    NET.poseTimer = setInterval(() => {
+      if (NET.active && NET.connected && NET.slot === 0) sendPose();
+    }, 50);
     NET.pingTimer = setInterval(() => {
       if (!NET.connected) return;
       if (NET.lastPongAt && Date.now() - NET.lastPongAt > 25_000) {
@@ -513,7 +535,7 @@
   }
 
   function stopTimers() {
-    for (const key of ['inputTimer', 'snapshotTimer', 'pingTimer']) {
+    for (const key of ['inputTimer', 'snapshotTimer', 'poseTimer', 'pingTimer']) {
       if (NET[key]) clearInterval(NET[key]);
       NET[key] = 0;
     }
@@ -550,6 +572,22 @@
   function assignShotIds(fromIndex) {
     for (let index = fromIndex; index < shots.length; index++) {
       if (!Number.isInteger(shots[index].id)) shots[index].id = NET.nextShotId++;
+    }
+  }
+
+  function sendPose() {
+    if (!NET.active || !NET.connected || NET.slot !== 0 || tanks.length < 2) return;
+    const pose = {
+      tanks: tanks.slice(0, 2).map((tank) => ({
+        x: Number(tank?.x),
+        y: Number(tank?.y),
+        a: Number(tank?.a),
+        vx: Number(tank?.vx) || 0,
+        vy: Number(tank?.vy) || 0,
+      })),
+    };
+    if (pose.tanks.every((tank) => Number.isFinite(tank.x) && Number.isFinite(tank.y) && Number.isFinite(tank.a))) {
+      send({ type: 'pose', data: pose });
     }
   }
 
