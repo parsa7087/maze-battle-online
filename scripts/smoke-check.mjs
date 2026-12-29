@@ -24,7 +24,7 @@ assert.match(html, /function syncOnlineMeteors\(states\)/, 'meteor visuals can b
 assert.match(html, /function syncOnlineWalls\(states\)/, 'destructible walls can be reconciled from snapshots');
 
 // Host-authoritative simulation: only slot zero runs gameplay update.
-assert.ok(client.includes('update = function (delta)') && client.includes('if (NET.slot !== 0) { guestStep(delta); return; }'), 'guest renders smoothed host movement without advancing gameplay simulation');
+assert.ok(client.includes('update = function (delta)') && /if \(NET\.slot !== 0\) \{[\s\S]*?guestStep\(delta\);[\s\S]*?return;[\s\S]*?NET\.inSimulation = true;/.test(client), 'guest renders smoothed host movement without advancing gameplay simulation');
 assert.match(client, /f: !!keys\[p\.k\[4\]\] \|\| !!j\.f/, 'held keyboard/touch fire is included in guest input');
 assert.match(client, /keys\[control\.k\[index\]\] = 1/, 'online keydown preserves held key state');
 assert.match(client, /keys\[control\.k\[index\]\] = 0/, 'online keyup clears held key state');
@@ -47,6 +47,7 @@ assert.match(client, /function sendPose\(\)/, 'host publishes a separate movemen
 assert.match(client, /timelines\[index\]\.sample\(time, dt\)/, 'guest renders timestamped movement through interpolation');
 assert.match(client, /function predictOwn\(tank, target, dt, time\)/, 'guest predicts only its own movement locally');
 assert.ok(client.includes('function observeNetworkTiming(packet)'), 'jitter is estimated from server-stamped packet arrivals');
+assert.match(client, /if \(NET\.slot !== 0\) \{\s*const started = DEBUG \? performance\.now\(\) : 0;[\s\S]*?stats\.updates\+\+;/, 'guest interpolation time contributes to the measured update cost');
 assert.ok(client.includes("send({ type: 'diagnostics', data: diag })"), 'debug mode sends a one-second telemetry sample');
 assert.ok(client.includes("packet.type === 'diagnostics'"), 'client receives peer metrics');
 assert.ok(client.includes('PEER fps -- (no recent telemetry)'), 'debug panel displays a separate peer FPS line');

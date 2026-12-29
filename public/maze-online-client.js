@@ -937,7 +937,12 @@
     update = function (delta) {
       if (!NET.active) return originalUpdate(delta);
       // The host alone advances gameplay. The guest only renders host state.
-      if (NET.slot !== 0) { guestStep(delta); return; }
+      if (NET.slot !== 0) {
+        const started = DEBUG ? performance.now() : 0;
+        try { guestStep(delta); }
+        finally { if (DEBUG) { stats.updates++; stats.updateMs += performance.now() - started; } }
+        return;
+      }
       NET.inSimulation = true;
       const started = DEBUG ? performance.now() : 0;
       try { return withGameRandom(() => originalUpdate(delta)); }
