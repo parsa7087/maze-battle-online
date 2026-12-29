@@ -529,7 +529,9 @@ export class GameRoom extends DurableObject {
     }
     attachment.rateCount = (attachment.rateCount || 0) + 1;
     socket.serializeAttachment(attachment);
-    if (attachment.rateCount > 40) {
+    // The host normally sends ~30 msg/s (pose + snapshot); leave room for the
+    // backlog a short mobile-network stall delivers all at once.
+    if (attachment.rateCount > 150) {
       try { socket.close(4029, "rate limit"); } catch {}
       return;
     }
