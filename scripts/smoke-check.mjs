@@ -37,6 +37,10 @@ assert.match(client, /function restoreLobbyProfile\(\)/, 'same-tab lobby recover
 assert.match(client, /const originalOpt = opt/, 'host map/rule changes are persisted for lobby recovery');
 assert.match(client, /syncOnlineEnvironment\(0\.1\)/, 'guest updates map weather visuals from snapshots');
 assert.match(client, /type: 'snapshot'/, 'host publishes snapshots');
+assert.match(client, /function sendPose\(\)/, 'host publishes a separate movement-transform packet');
+assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\)/, 'movement transforms are sent on a dedicated timer');
+assert.match(client, /packet\.type === 'pose'[\s\S]*?applyPose\(packet\.data\)/, 'guest applies host movement transforms');
+assert.match(client, /for \(const field of \['x', 'y', 'a', 'vx', 'vy'\]\)/, 'pose application is restricted to movement fields');
 assert.match(client, /NET\.startPending = true/, 'host waits for server start acknowledgement');
 assert.match(client, /type === 'gameStartRejected'/, 'client handles rejected start attempts');
 assert.match(client, /NET\.peerOnline\[1\]/, 'host start path checks peer presence');
@@ -52,6 +56,8 @@ assert.match(client, /Number\(packet\.protocol\) !== 4/, 'client rejects incompa
 assert.match(worker, /acceptWebSocket/, 'room server accepts hibernatable WebSockets');
 assert.match(worker, /api_rates/, 'API rate limits are persisted in SQLite');
 assert.match(worker, /f: input\.f === true/, 'server validates held-fire input');
+assert.match(worker, /function safePose\(value\)/, 'server has a dedicated movement-pose sanitizer');
+assert.match(worker, /data\.type === "pose"[\s\S]*?slot !== 0/, 'only the authoritative host can relay movement poses');
 assert.match(worker, /Array\.isArray\(value\.meteors\)/, 'server sanitizes meteor snapshots');
 assert.match(worker, /this\.setState\(\"paused\", false\)/, 'server resumes the room when both authenticated peers reconnect');
 assert.match(worker, /lastSnapshotPersistAt >= 500/, 'snapshot recovery persistence is throttled while live relay remains frequent');
@@ -89,10 +95,34 @@ const workerForUnitTest = worker
   .replace('import { DurableObject } from "cloudflare:workers";', 'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }')
   + '\nexport { safeInput, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
 const workerModuleUrl = `data:text/javascript;base64,${Buffer.from(workerForUnitTest).toString('base64')}`;
-const { safeInput, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
+const { safeInput, safePose, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
 
 const cleanInput = safeInput({ u: true, d: 1, m: 4, a: 10, f: true, injected: 'ignored' });
 assert.deepEqual(cleanInput, { u: true, d: false, l: false, r: false, m: 1, a: Math.PI, f: true });
+
+const cleanPose = safePose({
+  tanks: [
+    { x: 120, y: 240, a: 0.5, vx: 30, vy: -40, injected: "ignored" },
+    { x: -70, y: 90, a: -1, vx: 0, vy: 12 },
+  ],
+  shots: [{ shouldNotBeForwarded: true }],
+});
+assert.deepEqual(cleanPose, {
+  tanks: [
+    { x: 120, y: 240, a: 0.5, vx: 30, vy: -40 },
+    { x: -70, y: 90, a: -1, vx: 0, vy: 12 },
+  ],
+});
+assert.equal(safePose({ tanks: [{ x: "120", y: 240, a: 0 }, {}] }), null);
+const boundedPose = safePose({
+  tanks: [
+    { x: 9000, y: -9000, a: Math.PI * 3, vx: 9000, vy: -9000 },
+    { x: 0, y: 0, a: 0 },
+  ],
+});
+assert.deepEqual(boundedPose.tanks[0], {
+  x: 5000, y: -5000, a: -Math.PI, vx: 2000, vy: -2000,
+});
 
 const cleanProfile = safeProfile({ tank: 99, ready: true, cfg: { h: 9999, m: 7, w: 99, unknown: 1 } });
 assert.equal(cleanProfile.tank, 14);
