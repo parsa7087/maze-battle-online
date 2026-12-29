@@ -93,7 +93,7 @@ try {
 // Exercise the real protocol sanitizers without needing Cloudflare's runtime.
 const workerForUnitTest = worker
   .replace('import { DurableObject } from "cloudflare:workers";', 'class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }')
-  + '\nexport { safeInput, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
+  + '\nexport { safeInput, safePose, safeSnapshot, safeProfile, safeGameStart, readJson };\n';
 const workerModuleUrl = `data:text/javascript;base64,${Buffer.from(workerForUnitTest).toString('base64')}`;
 const { safeInput, safePose, safeSnapshot, safeProfile, safeGameStart, readJson } = await import(workerModuleUrl);
 
