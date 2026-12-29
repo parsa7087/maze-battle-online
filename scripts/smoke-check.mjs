@@ -37,6 +37,8 @@ assert.match(client, /function restoreLobbyProfile\(\)/, 'same-tab lobby recover
 assert.match(client, /const originalOpt = opt/, 'host map/rule changes are persisted for lobby recovery');
 assert.match(client, /syncOnlineEnvironment\(0\.1\)/, 'guest updates map weather visuals from snapshots');
 assert.match(client, /type: 'snapshot'/, 'host publishes snapshots');
+assert.match(client, /function showNetBadge\(/, 'connection badge helper is defined (a missing definition aborts match start)');
+assert.match(worker, /rateCount > 150/, 'rate limit tolerates a short network stall');
 assert.match(client, /function sendPose\(\)/, 'host publishes a separate movement-transform packet');
 assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\)/, 'movement transforms are sent on a dedicated timer');
 assert.match(client, /packet\.type === 'pose'[\s\S]*?applyPose\(packet\.data\)/, 'guest applies host movement transforms');
