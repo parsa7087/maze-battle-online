@@ -125,7 +125,7 @@ function safePose(value) {
     return {
       x: clamp(tank.x, -5000, 5000, 0),
       y: clamp(tank.y, -5000, 5000, 0),
-      a: Math.atan2(Math.sin(tank.a), Math.cos(tank.a)),
+      a: ((tank.a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI,
       vx: clamp(tank.vx, -2000, 2000, 0),
       vy: clamp(tank.vy, -2000, 2000, 0),
     };
