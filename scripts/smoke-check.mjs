@@ -70,7 +70,7 @@ assert.match(client, /Number\(packet\.protocol\) !== 5/, 'client rejects incompa
 assert.match(client, /function sendMoveInput\(force = false\)/, 'guest sends movement independently from fire state');
 assert.match(client, /function applyMoveInput\(slot, data, seq\)/, 'host applies validated movement-only input');
 assert.match(client, /const value = \{ f: localInput\(\)\.f \}/, 'held-fire channel keeps its original polling cadence');
-assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\)\s*\}, 33\)/, 'host publishes movement poses at 30 Hz');
+assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\);?\s*\}, 33\)/, 'host publishes movement poses at 30 Hz');
 assert.match(client, /moveRtt: Number\(NET\.moveRtt\)/, 'debug panel reports control-to-authoritative-pose RTT');
 assert.match(client, /minDelay: 10, maxDelay: 30, maxAhead: 0/, 'local prediction-off view uses a short buffer without forward extrapolation');
 assert.match(worker, /acceptWebSocket/, 'room server accepts hibernatable WebSockets');
