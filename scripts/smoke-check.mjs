@@ -42,7 +42,7 @@ assert.match(worker, /rateCount > 150/, 'rate limit tolerates a short network st
 assert.match(client, /function sendPose\(\)/, 'host publishes a separate movement-transform packet');
 assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\)/, 'movement transforms are sent on a dedicated timer');
 assert.match(client, /packet\.type === 'pose'[\s\S]*?applyPose\(packet\.data\)/, 'guest applies host movement transforms');
-assert.match(client, /for \(const field of \['x', 'y', 'a', 'vx', 'vy'\]\)/, 'pose application is restricted to movement fields');
+assert.ok(client.includes('setTarget(index, state)') && client.includes('tank.vx = state.vx') && client.includes('tank.vy = state.vy'), 'pose application queues position targets and updates only movement velocity directly');
 assert.match(client, /NET\.startPending = true/, 'host waits for server start acknowledgement');
 assert.match(client, /type === 'gameStartRejected'/, 'client handles rejected start attempts');
 assert.match(client, /NET\.peerOnline\[1\]/, 'host start path checks peer presence');
