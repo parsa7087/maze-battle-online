@@ -140,6 +140,7 @@ function safePose(value) {
       a: ((tank.a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI) - Math.PI,
       vx: clamp(tank.vx, -2000, 2000, 0),
       vy: clamp(tank.vy, -2000, 2000, 0),
+      om: clamp(tank.om, -30, 30, 0),
     };
   });
   return tanks.every(Boolean) ? {
@@ -169,6 +170,7 @@ function safeDiagnostics(value) {
     stale: Math.round(clamp(value.stale, 0, 10000, 0)),
     rtt: clamp(value.rtt, 0, 60000, 0),
     moveRtt: clamp(value.moveRtt, 0, 60000, 0),
+    predictionAgeMs: clamp(value.predictionAgeMs, 0, 4000, 0),
     audioRunning: value.audioRunning === true,
     audioBaseSupported: value.audioBaseSupported === true,
     audioBaseMs: clamp(value.audioBaseMs, 0, 1000, 0),

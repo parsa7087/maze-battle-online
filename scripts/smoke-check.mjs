@@ -54,6 +54,8 @@ assert.match(worker, /rateCount > 150/, 'rate limit tolerates a short network st
 assert.match(client, /function sendPose\(\)/, 'host publishes a separate movement-transform packet');
 assert.match(client, /timelines\[index\]\.sample\(time, dt, localNoPrediction \? \{ minDelay: 10, maxDelay: 30, maxAhead: 0 \} : undefined\)/, 'guest renders timestamped movement through interpolation with an optional low-latency local buffer');
 assert.match(client, /function predictOwn\(tank, target, dt, time\)/, 'guest predicts only its own movement locally');
+assert.match(client, /NetMotion\.estimateOneWayMs\(pathRtt, 1000 \/ 60\)/, 'guest reconciliation uses estimated one-way pose age');
+assert.match(client, /om: Number\(tank\?\.om\) \|\| 0/, 'host pose includes angular velocity for local prediction');
 assert.ok(client.includes('function observeNetworkTiming(packet)'), 'jitter is estimated from server-stamped packet arrivals');
 assert.match(client, /if \(NET\.slot !== 0\) \{\s*const started = DEBUG \? performance\.now\(\) : 0;[\s\S]*?stats\.updates\+\+;/, 'guest interpolation time contributes to the measured update cost');
 assert.ok(client.includes("send({ type: 'diagnostics', data: diag })"), 'debug mode sends a one-second telemetry sample');
@@ -81,7 +83,7 @@ assert.match(client, /Number\(packet\.protocol\) !== 5/, 'client rejects incompa
 assert.match(client, /function sendMoveInput\(force = false\)/, 'guest sends movement independently from fire state');
 assert.match(client, /function applyMoveInput\(slot, data, seq\)/, 'host applies validated movement-only input');
 assert.match(client, /const value = \{ f: localInput\(\)\.f \}/, 'held-fire channel keeps its original polling cadence');
-assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\);?\s*\}, 33\)/, 'host publishes movement poses at 30 Hz');
+assert.match(client, /NET\.poseTimer = setInterval[\s\S]*?sendPose\(\);?\s*\}, 1000 \/ 60\)/, 'host publishes movement poses at display cadence');
 assert.match(client, /moveRtt: Number\(NET\.moveRtt\)/, 'debug panel reports control-to-authoritative-pose RTT');
 assert.match(client, /minDelay: 10, maxDelay: 30, maxAhead: 0/, 'local prediction-off view uses a short buffer without forward extrapolation');
 assert.match(worker, /acceptWebSocket/, 'room server accepts hibernatable WebSockets');
@@ -93,6 +95,8 @@ assert.match(worker, /function safePose\(value\)/, 'server has a dedicated movem
 assert.match(worker, /function safeDiagnostics\(value\)/, 'server allowlists diagnostic numeric fields');
 assert.match(worker, /audioBaseMs: clamp\(value\.audioBaseMs/, 'server bounds AudioContext base-latency telemetry');
 assert.match(worker, /audioOutputMs: clamp\(value\.audioOutputMs/, 'server bounds AudioContext output-latency telemetry');
+assert.match(worker, /predictionAgeMs: clamp\(value\.predictionAgeMs/, 'server bounds prediction-age telemetry');
+assert.match(worker, /om: clamp\(tank\.om, -30, 30, 0\)/, 'server sanitizes movement angular velocity');
 assert.match(worker, /data.type === "diagnostics"[\s\S]*?lastDiagnosticsAt/, 'diagnostic relay is rate-limited per socket');
 assert.match(worker, /data\.type === "pose"[\s\S]*?slot !== 0/, 'only the authoritative host can relay movement poses');
 assert.match(worker, /Array\.isArray\(value\.meteors\)/, 'server sanitizes meteor snapshots');
@@ -142,16 +146,16 @@ assert.equal("f" in cleanMoveInput, false, "movement-only channel cannot carry f
 
 const cleanPose = safePose({
   tanks: [
-    { x: 120, y: 240, a: 0.5, vx: 30, vy: -40, injected: "ignored" },
-    { x: -70, y: 90, a: -1, vx: 0, vy: 12 },
+    { x: 120, y: 240, a: 0.5, vx: 30, vy: -40, om: 1.5, injected: "ignored" },
+    { x: -70, y: 90, a: -1, vx: 0, vy: 12, om: -0.75 },
   ],
   shots: [{ shouldNotBeForwarded: true }],
   moveSeq: 17,
 });
 assert.deepEqual(cleanPose, {
   tanks: [
-    { x: 120, y: 240, a: 0.5, vx: 30, vy: -40 },
-    { x: -70, y: 90, a: -1, vx: 0, vy: 12 },
+    { x: 120, y: 240, a: 0.5, vx: 30, vy: -40, om: 1.5 },
+    { x: -70, y: 90, a: -1, vx: 0, vy: 12, om: -0.75 },
   ],
   moveSeq: 17,
 });
@@ -160,14 +164,14 @@ const cleanDiagnostics = safeDiagnostics({
   fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
   updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
   messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
-  rtt: 48, moveRtt: 162, audioRunning: true, audioBaseSupported: true, audioBaseMs: 12.5,
+  rtt: 48, moveRtt: 162, predictionAgeMs: 73, audioRunning: true, audioBaseSupported: true, audioBaseMs: 12.5,
   audioOutputSupported: true, audioOutputMs: 28.5, jitter: 5.5, bufferMs: 115, prediction: true, injected: "ignored",
 });
 assert.deepEqual(cleanDiagnostics, {
   fps: 61.5, frameAvg: 16.2, frameP95: 18.4, frameMax: 42, slow: 2,
   updateMs: 1.3, drawMs: 4.2, parseMs: 0.4, applyMs: 2.8,
   messages: 18, snapshot: 10, pose: 20, superseded: 1, stale: 0,
-  rtt: 48, moveRtt: 162, audioRunning: true, audioBaseSupported: true, audioBaseMs: 12.5,
+  rtt: 48, moveRtt: 162, predictionAgeMs: 73, audioRunning: true, audioBaseSupported: true, audioBaseMs: 12.5,
   audioOutputSupported: true, audioOutputMs: 28.5, jitter: 5.5, bufferMs: 115, prediction: true,
 });
 assert.equal(safeDiagnostics({ fps: "60", frameAvg: 16 }), null);
@@ -180,7 +184,7 @@ const boundedPose = safePose({
   ],
 });
 assert.deepEqual(boundedPose.tanks[0], {
-  x: 5000, y: -5000, a: -Math.PI, vx: 2000, vy: -2000,
+  x: 5000, y: -5000, a: -Math.PI, vx: 2000, vy: -2000, om: 0,
 });
 
 const cleanProfile = safeProfile({ tank: 99, ready: true, cfg: { h: 9999, m: 7, w: 99, unknown: 1 } });

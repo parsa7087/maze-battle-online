@@ -55,6 +55,7 @@
     lastMoveInput: '',
     lastMoveSentAt: 0,
     moveRtt: 0,
+    predictionAgeMs: 0,
   };
 
   const pendingMoveTimes = new Map();
@@ -104,7 +105,7 @@
         slow: sorted.filter((x) => x > 25).length, updateMs: avg('updateMs', stats.updates), drawMs: avg('drawMs', stats.draws),
         parseMs: avg('parseMs', stats.messages), applyMs: stats.applyMs, messages: stats.messages, snapshot: stats.snapshot,
         pose: stats.pose, superseded: stats.superseded, stale: stats.stale, rtt: Number(NET.rtt) || 0,
-        moveRtt: Number(NET.moveRtt) || 0,
+        moveRtt: Number(NET.moveRtt) || 0, predictionAgeMs: Number(NET.predictionAgeMs) || 0,
         audioRunning: audioContext?.state === 'running',
         audioBaseSupported,
         audioBaseMs: audioBaseSupported ? audioContext.baseLatency * 1000 : 0,
@@ -138,6 +139,7 @@
         'parse ' + diag.parseMs.toFixed(1) + ' apply max ' + diag.applyMs.toFixed(1) + 'ms',
         'snap/s ' + diag.snapshot + ' pose/s ' + diag.pose + ' superseded ' + diag.superseded + ' stale ' + diag.stale,
         'RTT ' + (diag.rtt ? diag.rtt.toFixed(0) : '-') + 'ms move→pose ' + (diag.moveRtt ? diag.moveRtt.toFixed(0) : '-') + 'ms',
+        'predicted state age~ ' + diag.predictionAgeMs.toFixed(1) + 'ms',
         'jitter~ ' + diag.jitter.toFixed(1) + 'ms buffer ' + diag.bufferMs.toFixed(0) + 'ms',
         'prediction ' + (diag.prediction ? 'ON' : 'OFF'),
       ].join('\n');
@@ -626,7 +628,7 @@
       return;
     }
     if (NET.moveTimer) return;
-    const wait = Math.max(0, 33 - (performance.now() - NET.lastMoveSentAt));
+    const wait = Math.max(0, (1000 / 60) - (performance.now() - NET.lastMoveSentAt));
     if (!wait) { sendMoveInput(); return; }
     NET.moveTimer = setTimeout(() => {
       NET.moveTimer = 0;
@@ -707,14 +709,16 @@
     if (inbox.targets[index]?.seq > seq) return;
     const at = now();
     if (!timelines[index].push(state, Number.isFinite(state.t) ? state.t : at, at)) { stats.stale++; return; }
-    inbox.targets[index] = { seq, x: state.x, y: state.y, a: state.a, vx: Number(state.vx) || 0, vy: Number(state.vy) || 0, at };
+    inbox.targets[index] = { seq, x: state.x, y: state.y, a: state.a, vx: Number(state.vx) || 0, vy: Number(state.vy) || 0, om: Number(state.om) || 0, at };
   }
 
   function predictOwn(tank, target, dt, time) {
     if (!predictOn || NET.slot !== 1 || tank.ice > 0 || tank.dash > 0 || tank.slip) { predictor.reset(); return null; }
     if (target.seq !== inbox.confirmed) {
       inbox.confirmed = target.seq;
-      predictor.confirm(target, time - (NET.rtt || 0) - 25);
+      const pathRtt = Number(NET.moveRtt) > 0 ? NET.moveRtt : Number(NET.rtt) || 0;
+      NET.predictionAgeMs = NetMotion.estimateOneWayMs(pathRtt, 1000 / 60);
+      predictor.confirm(target, time - NET.predictionAgeMs);
     }
     const input = localInput();
     return predictor.step(input, dt, time, {
@@ -782,7 +786,7 @@
     // between the larger authoritative world snapshots.
     NET.poseTimer = setInterval(() => {
       if (NET.active && NET.connected && NET.slot === 0) sendPose();
-    }, 33);
+    }, 1000 / 60);
     NET.pingTimer = setInterval(() => {
       if (!NET.connected) return;
       if (NET.lastPongAt && Date.now() - NET.lastPongAt > 25_000) {
@@ -849,6 +853,7 @@
         a: Number(tank?.a),
         vx: Number(tank?.vx) || 0,
         vy: Number(tank?.vy) || 0,
+        om: Number(tank?.om) || 0,
       })),
     };
     if (pose.tanks.every((tank) => Number.isFinite(tank.x) && Number.isFinite(tank.y) && Number.isFinite(tank.a))) {
