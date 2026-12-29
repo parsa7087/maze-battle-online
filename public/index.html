@@ -3733,7 +3733,7 @@ function finale(K){
 #online .onServerBox small{color:#c4d6e5;font-size:11px;line-height:1.7}
 </style>
 <section id="online" role="dialog" aria-modal="true" aria-labelledby="onTitle" hidden>
-<header><h2 id="onTitle">بازی آنلاین</h2><button id="onBack" aria-label="بازگشت به منو"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+<header><h2 id="onTitle">بازی آنلاین</h2><button id="onBack" type="button" aria-label="بازگشت به منو"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
 <div class="onTabs" role="tablist"><button id="onMakeTab" role="tab">ساخت اتاق</button><button id="onJoinTab" role="tab">ورود با کد</button></div>
 <div class="onCard"><p id="onHelp"></p>
 <div id="onTiles"><b></b><b></b><b></b><b></b><input id="onCode" inputmode="numeric" autocomplete="off" aria-label="کد چهار رقمی اتاق"></div>
@@ -3761,6 +3761,6 @@ el('onBtn').onclick=()=>{mode(false);el('online').hidden=false;el('menu').inert=
 el('onBack').onclick=()=>{el('online').hidden=true;el('menu').inert=false;el('onBtn').focus()};
 })();
 </script>
-<script src="./maze-online-client.js" defer></script>
+<script src="./maze-online-client.js?v=2" defer></script>
 </body>
 </html>
