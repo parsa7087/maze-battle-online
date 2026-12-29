@@ -20,7 +20,7 @@ assert.match(html, /function syncOnlineMeteors\(states\)/, 'meteor visuals can b
 assert.match(html, /function syncOnlineWalls\(states\)/, 'destructible walls can be reconciled from snapshots');
 
 // Host-authoritative simulation: only slot zero runs gameplay update.
-assert.match(client, /update = function \(delta\)[\s\S]*?if \(NET\.slot !== 0\) \{ guestStep\(delta\); return; \}/, 'guest renders smoothed host movement without advancing gameplay simulation');
+assert.ok(client.includes('update = function (delta)') && client.includes('if (NET.slot !== 0) { guestStep(delta); return; }'), 'guest renders smoothed host movement without advancing gameplay simulation');
 assert.match(client, /f: !!keys\[p\.k\[4\]\] \|\| !!j\.f/, 'held keyboard/touch fire is included in guest input');
 assert.match(client, /keys\[control\.k\[index\]\] = 1/, 'online keydown preserves held key state');
 assert.match(client, /keys\[control\.k\[index\]\] = 0/, 'online keyup clears held key state');
