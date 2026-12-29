@@ -431,6 +431,9 @@
       $id('maps').hidden = true;
       $id('menu').inert = false;
       NET.coreStart(2);
+      // Publish the initial two-player state immediately; do not wait for the
+      // first periodic snapshot tick after the match starts.
+      if (NET.slot === 0) sendSnapshot();
       showNetBadge(NET.ping == null ? 'آنلاین · متصل' : `آنلاین · پینگ ${NET.ping}ms`);
       status('مسابقه آنلاین شروع شد.');
     } catch (error) {
@@ -488,20 +491,21 @@
 
   function startTimers() {
     stopTimers();
+    // Keep a steady 20 Hz input heartbeat. Re-sending the current state also
+    // recovers cleanly if a transient packet is lost while a key/joystick is held.
     NET.inputTimer = setInterval(() => {
       if (!NET.active || !NET.connected || NET.slot !== 1) return;
       const value = localInput();
-      const encoded = JSON.stringify(value);
-      const now = Date.now();
-      if (encoded !== NET.lastInput || now - NET.lastInputAt > 300) {
-        send({ type: 'input', data: value });
-        NET.lastInput = encoded;
-        NET.lastInputAt = now;
+      if (send({ type: 'input', data: value })) {
+        NET.lastInput = JSON.stringify(value);
+        NET.lastInputAt = Date.now();
       }
     }, 50);
+    // 20 Hz authoritative snapshots make both tanks and all combat effects
+    // visible to the guest with less delay than the previous 10 Hz cadence.
     NET.snapshotTimer = setInterval(() => {
       if (NET.active && NET.connected && NET.slot === 0) sendSnapshot();
-    }, 100);
+    }, 50);
     NET.pingTimer = setInterval(() => {
       if (!NET.connected) return;
       if (NET.lastPongAt && Date.now() - NET.lastPongAt > 25_000) {
@@ -579,6 +583,7 @@
       waves: Number(waves) || 0, warned: Number(warned) || 0, slow: Number(slow) || 0, wind: Array.isArray(wind) ? wind.slice(0, 2) : [1, 0],
       ev: { t: Number(ev.t) || 0, on: Number(ev.on) || 0, warn: Number(ev.warn) || 0, k: Number(ev.k) || 0, a: Number(ev.a) || 0, ring: Number(ev.ring) || 0, marks: Array.isArray(ev.marks) ? ev.marks.slice(0, 4).map((m) => m.slice(0, 2)) : [] },
     };
+    NET.lastSnapshotAt = Date.now();
     send({ type: 'snapshot', data: snapshot });
   }
 
@@ -948,13 +953,24 @@
     setServerField();
     $id('onServerSave')?.addEventListener('click', saveServer);
     $id('onGo').onclick = roomAction;
-    $id('onBack').onclick = () => {
-      if (NET.active) menu();
-      else leaveOnline();
+    $id('onBack').onclick = (event) => {
+      event?.preventDefault();
+      event?.stopPropagation();
+      const wasPlaying = NET.active;
+      // Leave the room first, so menu() cannot accidentally run the wrapped
+      // online-exit path twice. Then restore every underlying menu panel.
+      leaveOnline();
+      if (wasPlaying) menu();
       $id('online').hidden = true;
-      $id('menu').inert = false;
+      $id('garage').hidden = true;
+      $id('maps').hidden = true;
+      const mainMenu = $id('menu');
+      if (mainMenu) {
+        mainMenu.inert = false;
+        mainMenu.style.display = '';
+      }
       $id('onBtn')?.focus();
-      status('از اتاق خارج شدی.');
+      status('از بازی آنلاین خارج شدی.');
     };
     $id('onBtn')?.addEventListener('click', () => {
       if (NET.room && !NET.connected) status('اتصال قبلی فعال نیست؛ یک اتاق تازه بساز یا دوباره وارد شو.');
