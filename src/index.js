@@ -117,6 +117,22 @@ function safeInput(value) {
   };
 }
 
+function safePose(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray(value.tanks) || value.tanks.length < 2) return null;
+  const tanks = value.tanks.slice(0, 2).map((tank) => {
+    if (!tank || typeof tank !== "object" || Array.isArray(tank)) return null;
+    if (!["x", "y", "a"].every((key) => typeof tank[key] === "number" && Number.isFinite(tank[key]))) return null;
+    return {
+      x: clamp(tank.x, -5000, 5000, 0),
+      y: clamp(tank.y, -5000, 5000, 0),
+      a: Math.atan2(Math.sin(tank.a), Math.cos(tank.a)),
+      vx: clamp(tank.vx, -2000, 2000, 0),
+      vy: clamp(tank.vy, -2000, 2000, 0),
+    };
+  });
+  return tanks.every(Boolean) ? { tanks } : null;
+}
+
 function scalarFields(value, fields) {
   const result = {};
   if (!value || typeof value !== "object" || Array.isArray(value)) return result;
@@ -538,6 +554,16 @@ export class GameRoom extends DurableObject {
     if (data.type === "input") {
       if (!this.getState("gameStart")) return;
       this.broadcast({ type: "input", senderSlot: slot, data: safeInput(data.data), serverTime: now }, socket);
+      return;
+    }
+
+    // Only the authoritative host may publish the two tanks' visual transforms.
+    // The packet intentionally contains position/orientation/velocity only.
+    if (data.type === "pose") {
+      if (slot !== 0 || !this.getState("gameStart")) return;
+      const pose = safePose(data.data);
+      if (!pose) return;
+      this.broadcast({ type: "pose", senderSlot: slot, data: pose, serverTime: now }, socket);
       return;
     }
 
