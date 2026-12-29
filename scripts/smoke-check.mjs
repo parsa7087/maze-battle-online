@@ -44,7 +44,7 @@ assert.match(client, /type: 'snapshot'/, 'host publishes snapshots');
 assert.match(client, /function showNetBadge\(/, 'connection badge helper is defined (a missing definition aborts match start)');
 assert.match(worker, /rateCount > 150/, 'rate limit tolerates a short network stall');
 assert.match(client, /function sendPose\(\)/, 'host publishes a separate movement-transform packet');
-assert.match(client, /timelines\[index\]\.sample\(time, dt\)/, 'guest renders timestamped movement through interpolation');
+assert.match(client, /timelines\[index\]\.sample\(time, dt, localNoPrediction \? \{ minDelay: 10, maxDelay: 30, maxAhead: 0 \} : undefined\)/, 'guest renders timestamped movement through interpolation with an optional low-latency local buffer');
 assert.match(client, /function predictOwn\(tank, target, dt, time\)/, 'guest predicts only its own movement locally');
 assert.ok(client.includes('function observeNetworkTiming(packet)'), 'jitter is estimated from server-stamped packet arrivals');
 assert.match(client, /if \(NET\.slot !== 0\) \{\s*const started = DEBUG \? performance\.now\(\) : 0;[\s\S]*?stats\.updates\+\+;/, 'guest interpolation time contributes to the measured update cost');
