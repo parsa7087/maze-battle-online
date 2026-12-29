@@ -96,12 +96,20 @@
       const p95 = sorted[Math.min(Math.max(0, sorted.length - 1), Math.floor(sorted.length * 0.95))] || 0;
       const frameAvg = sum / Math.max(1, sorted.length);
       const calls = typeof ren !== 'undefined' ? ren.info.render.calls : '-';
+      const audioContext = typeof ac !== 'undefined' && ac ? ac : null;
+      const audioBaseSupported = Number.isFinite(audioContext?.baseLatency);
+      const audioOutputSupported = Number.isFinite(audioContext?.outputLatency);
       const diag = {
         fps: sorted.length * 1000 / (sum || 1), frameAvg, frameP95: p95, frameMax: sorted[sorted.length - 1] || 0,
         slow: sorted.filter((x) => x > 25).length, updateMs: avg('updateMs', stats.updates), drawMs: avg('drawMs', stats.draws),
         parseMs: avg('parseMs', stats.messages), applyMs: stats.applyMs, messages: stats.messages, snapshot: stats.snapshot,
         pose: stats.pose, superseded: stats.superseded, stale: stats.stale, rtt: Number(NET.rtt) || 0,
         moveRtt: Number(NET.moveRtt) || 0,
+        audioRunning: audioContext?.state === 'running',
+        audioBaseSupported,
+        audioBaseMs: audioBaseSupported ? audioContext.baseLatency * 1000 : 0,
+        audioOutputSupported,
+        audioOutputMs: audioOutputSupported ? audioContext.outputLatency * 1000 : 0,
         jitter: networkJitter, bufferMs: Math.max(timelines[0].delay, timelines[1].delay), prediction: NET.slot === 1 && predictOn,
       };
       if (NET.active && NET.connected) send({ type: 'diagnostics', data: diag });
@@ -111,9 +119,19 @@
       const peerLine = peerFresh
         ? 'PEER ' + (peer.slot === 0 ? 'HOST' : 'GUEST') + ' fps ' + Number(peer.fps).toFixed(0) + ' avg ' + Number(peer.frameAvg).toFixed(1) + ' p95 ' + Number(peer.frameP95).toFixed(1)
         : 'PEER fps -- (no recent telemetry)';
+      const audioLine = 'AUDIO ' + (diag.audioRunning ? 'running' : 'suspended/unavailable')
+        + ' base ' + (diag.audioBaseSupported ? diag.audioBaseMs.toFixed(1) + 'ms' : 'n/a')
+        + ' output ' + (diag.audioOutputSupported ? diag.audioOutputMs.toFixed(1) + 'ms' : 'n/a');
+      const peerAudioLine = peerFresh
+        ? 'PEER AUDIO ' + (peer.audioRunning ? 'running' : 'suspended')
+          + ' base ' + (peer.audioBaseSupported ? Number(peer.audioBaseMs).toFixed(1) + 'ms' : 'n/a')
+          + ' output ' + (peer.audioOutputSupported ? Number(peer.audioOutputMs).toFixed(1) + 'ms' : 'n/a')
+        : 'PEER AUDIO --';
       box.textContent = [
         role + ' fps ' + diag.fps.toFixed(0),
         peerLine,
+        audioLine,
+        peerAudioLine,
         'frame avg ' + diag.frameAvg.toFixed(1) + ' p95 ' + diag.frameP95.toFixed(1) + ' max ' + diag.frameMax.toFixed(1) + 'ms',
         'slow(>25ms) ' + diag.slow,
         'update ' + diag.updateMs.toFixed(1) + ' draw ' + diag.drawMs.toFixed(1) + 'ms calls ' + calls,
