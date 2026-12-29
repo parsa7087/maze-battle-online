@@ -57,6 +57,20 @@
     if (out) out.textContent = text;
   };
 
+  function showNetBadge(text, visible = true) {
+    let badge = $id('netBadge');
+    if (!badge) {
+      if (!visible) return;
+      badge = document.createElement('div');
+      badge.id = 'netBadge';
+      badge.setAttribute('role', 'status');
+      badge.style.cssText = 'position:fixed;top:calc(env(safe-area-inset-top, 0px) + 4px);left:50%;transform:translateX(-50%);z-index:60;pointer-events:none;padding:2px 10px;border-radius:999px;background:rgba(10,14,28,.75);color:#fff;font:12px Tahoma,sans-serif;direction:rtl;white-space:nowrap';
+      document.body.append(badge);
+    }
+    badge.textContent = text;
+    badge.hidden = !visible;
+  }
+
   function serverBase() {
     const field = $id('onServer');
     const raw = (field?.value || localStorage.getItem(LS_SERVER) || DEFAULT_SERVER).trim();
@@ -938,6 +952,8 @@
     NET.resuming = false;
     NET.restoring = false;
     P[0] = offlineP0;
+    // Online matches carry two picks; the offline menu preview needs three.
+    if (Array.isArray(pick) && pick.length < 3) pick = [pick[0] ?? 0, pick[1] ?? 1, pick[2] ?? 2];
     NET.profile = null;
     NET.reconnects = 0;
     NET.updateAccumulator = 0;
