@@ -130,7 +130,7 @@ function safePose(value) {
       vy: clamp(tank.vy, -2000, 2000, 0),
     };
   });
-  return tanks.every(Boolean) ? { tanks } : null;
+  return tanks.every(Boolean) ? { tanks, ...(Number.isFinite(value.t) && { t: value.t }) } : null;
 }
 
 function scalarFields(value, fields) {
@@ -155,6 +155,7 @@ function safeSnapshot(value) {
   ];
   const shotFields = ["id", "x", "y", "vx", "vy", "age", "i", "c", "w", "dm", "tri", "fan", "noself", "z", "vz", "spin", "wob", "life", "dead", "spent", "safe", "rico"];
   const result = {
+    ...(Number.isFinite(value.t) && { t: value.t }),
     tanks: value.tanks.slice(0, 2).map((tank) => {
       const out = scalarFields(tank, tankFields);
       if (Array.isArray(tank?.rammed)) out.rammed = tank.rammed.slice(0, 2).map((n) => clamp(n, 0, 1, 0) | 0);

@@ -71,22 +71,34 @@
     badge.hidden = !visible;
   }
 
-  // Optional lightweight diagnostics: append ?netdebug=1 to the game URL.
+  // Optional diagnostics: append ?netdebug=1 to the game URL.
+  const DEBUG = typeof location !== 'undefined' && new URLSearchParams(location.search).has('netdebug');
   function startNetDebug() {
-    if (!new URLSearchParams(location.search).has('netdebug')) return;
+    if (!DEBUG) return;
     const box = document.createElement('pre');
+    box.id = 'netDebug';
     box.style.cssText = 'position:fixed;left:4px;bottom:4px;z-index:99;pointer-events:none;margin:0;padding:6px;background:rgba(0,0,0,.7);color:#7f7;font:11px monospace;direction:ltr';
     document.body.append(box);
-    let last = performance.now();
-    const frame = (time) => {
-      stats.frames++;
-      if (time - last > 25) stats.slow++;
-      last = time;
-      requestAnimationFrame(frame);
-    };
+    let last = performance.now(), times = [];
+    const frame = (time) => { times.push(time - last); last = time; requestAnimationFrame(frame); };
     requestAnimationFrame(frame);
+    const avg = (key, count) => (stats[key] / Math.max(1, count)).toFixed(1);
     setInterval(() => {
-      box.textContent = `${NET.slot === 0 ? 'HOST' : 'GUEST'} fps ${stats.frames} (slow ${stats.slow})\nping ${NET.ping ?? '-'}ms\nsnap/s ${stats.snapshot} pose/s ${stats.pose}\nsuperseded/s ${stats.superseded}\napply max ${stats.applyMs.toFixed(1)}ms\nKB/s ${(stats.chars / 1024).toFixed(1)}`;
+      const sorted = times.sort((x, y) => x - y);
+      const sum = sorted.reduce((x, y) => x + y, 0);
+      const p95 = sorted[Math.floor(sorted.length * 0.95)] || 0;
+      const calls = typeof ren !== 'undefined' ? ren.info.render.calls : '-';
+      box.textContent = [
+        `${NET.slot === 0 ? 'HOST' : 'GUEST'} fps ${(sorted.length * 1000 / (sum || 1)).toFixed(0)}`,
+        `frame avg ${(sum / (sorted.length || 1)).toFixed(1)} p95 ${p95.toFixed(1)} max ${(sorted[sorted.length - 1] || 0).toFixed(0)}ms`,
+        `slow(>25ms) ${sorted.filter((x) => x > 25).length}`,
+        `update ${avg('updateMs', stats.updates)} draw ${avg('drawMs', stats.draws)}ms calls ${calls}`,
+        `parse ${avg('parseMs', stats.messages)} apply max ${stats.applyMs.toFixed(1)}ms`,
+        `snap/s ${stats.snapshot} pose/s ${stats.pose} superseded ${stats.superseded} stale ${stats.stale}`,
+        `KB/s ${(stats.chars / 1024).toFixed(1)} rtt ${NET.rtt ? NET.rtt.toFixed(0) : '-'}ms`,
+        `jitter ${timelines[0].jitter.toFixed(0)} buffer ${timelines[0].delay.toFixed(0)}ms`,
+      ].join('\n');
+      times = [];
       for (const key of Object.keys(stats)) stats[key] = 0;
     }, 1000);
   }
@@ -220,8 +232,11 @@
       socket.onmessage = (event) => {
         if (NET.ws !== socket) return;
         let packet;
+        const parseStart = performance.now();
         stats.chars += typeof event.data === 'string' ? event.data.length : 0;
         try { packet = JSON.parse(event.data); } catch { return; }
+        stats.parseMs += performance.now() - parseStart;
+        stats.messages++;
         onPacket(packet);
       };
 
@@ -282,6 +297,7 @@
     if (packet.type === 'pong') {
       NET.ping = Math.max(0, Date.now() - Number(packet.echo || Date.now()));
       const suffix = `پینگ ${NET.ping}ms`;
+      NET.rtt = NET.rtt ? NET.rtt + (NET.ping - NET.rtt) * 0.2 : NET.ping;
       NET.lastPongAt = Date.now();
       if (NET.active) showNetBadge(`آنلاین · ${suffix}`);
       if (!NET.gameStarted) status((NET.slot === 0 ? `اتاق ${NET.code} ساخته شد؛ منتظر حریف…` : `به اتاق ${NET.code} وصل شدی؛ منتظر شروع…`) + ` · ${suffix}`);
@@ -532,10 +548,13 @@
     J[slot].a = Math.max(-Math.PI, Math.min(Math.PI, Number(data.a) || 0));
   }
 
-  // Guest visual sync: retain the newest host state and apply it once per frame.
-  const inbox = { snapshot: null, frame: 0, rx: 0, seq: 0, targets: [null, null] };
+  // Guest visual sync: interpolate timestamped host movement and predict only local movement.
+  const inbox = { snapshot: null, frame: 0, rx: 0, seq: 0, targets: [null, null], confirmed: 0, last: 0 };
   const now = () => performance.now();
-  const stats = { snapshot: 0, pose: 0, superseded: 0, applyMs: 0, chars: 0, frames: 0, slow: 0 };
+  const stats = { snapshot: 0, pose: 0, superseded: 0, stale: 0, applyMs: 0, chars: 0, messages: 0, parseMs: 0, updates: 0, updateMs: 0, draws: 0, drawMs: 0 };
+  const timelines = [NetMotion.createTimeline(), NetMotion.createTimeline()];
+  const predictor = NetMotion.createPredictor();
+  const predictOn = typeof location === 'undefined' || new URLSearchParams(location.search).get('predict') !== '0';
 
   function queueState(data) {
     stats.snapshot++;
@@ -558,29 +577,45 @@
 
   function resetGuestView() {
     if (inbox.frame) cancelAnimationFrame(inbox.frame);
-    Object.assign(inbox, { snapshot: null, frame: 0, targets: [null, null] });
+    Object.assign(inbox, { snapshot: null, frame: 0, targets: [null, null], confirmed: 0, last: 0 });
+    timelines.forEach((line) => line.reset());
+    predictor.reset();
   }
 
   function setTarget(index, state, seq = ++inbox.rx) {
     if (![state.x, state.y, state.a].every(Number.isFinite)) return;
     if (inbox.targets[index]?.seq > seq) return;
-    inbox.targets[index] = { seq, x: state.x, y: state.y, a: state.a, vx: Number(state.vx) || 0, vy: Number(state.vy) || 0, at: now() };
+    const at = now();
+    if (!timelines[index].push(state, Number.isFinite(state.t) ? state.t : at, at)) { stats.stale++; return; }
+    inbox.targets[index] = { seq, x: state.x, y: state.y, a: state.a, vx: Number(state.vx) || 0, vy: Number(state.vy) || 0, at };
+  }
+
+  function predictOwn(tank, target, dt, time) {
+    if (!predictOn || NET.slot !== 1 || tank.ice > 0 || tank.dash > 0 || tank.slip) { predictor.reset(); return null; }
+    if (target.seq !== inbox.confirmed) {
+      inbox.confirmed = target.seq;
+      predictor.confirm(target, time - (NET.rtt || 0) - 25);
+    }
+    const input = localInput();
+    return predictor.step(input, dt, time, {
+      trn: tank.spec.trn, spd: tank.spec.spd, acc: tank.acc || 1, turnRate: cfg.t, fast: tank.fast > 0,
+      sand: sands.some(([x, y]) => Math.hypot(tank.x - x, tank.y - y) < S * 0.55), push,
+    });
   }
 
   function guestStep(delta) {
     const time = now();
-    const blend = 1 - Math.exp(-delta * 20);
+    const dt = inbox.last ? Math.min(0.1, Math.max(0, (time - inbox.last) / 1000)) : delta;
+    inbox.last = time;
     for (let index = 0; index < 2; index++) {
       const tank = tanks[index];
       const target = inbox.targets[index];
-      if (!tank || !target || !tank.alive) continue;
-      const ahead = Math.min(0.1, Math.max(0, (time - target.at) / 1000));
-      const x = target.x + target.vx * ahead;
-      const y = target.y + target.vy * ahead;
-      const k = Math.hypot(x - tank.x, y - tank.y) > 80 ? 1 : blend;
-      tank.x += (x - tank.x) * k;
-      tank.y += (y - tank.y) * k;
-      tank.a += Math.atan2(Math.sin(target.a - tank.a), Math.cos(target.a - tank.a)) * k;
+      if (!tank || !target || !tank.alive) { if (index === NET.slot) predictor.reset(); continue; }
+      const view = (index === NET.slot && predictOwn(tank, target, dt, time)) || timelines[index].sample(time, dt);
+      if (!view) continue;
+      tank.x = view.x;
+      tank.y = view.y;
+      tank.a = view.a;
     }
   }
 
@@ -592,6 +627,7 @@
       if (!state || !tank) continue;
       if (Number.isFinite(state.vx)) tank.vx = state.vx;
       if (Number.isFinite(state.vy)) tank.vy = state.vy;
+      state.t = data.t;
       setTarget(index, state);
     }
   }
@@ -672,6 +708,7 @@
   function sendPose() {
     if (!NET.active || !NET.connected || NET.slot !== 0 || tanks.length < 2) return;
     const pose = {
+      t: Math.round(performance.now()),
       tanks: tanks.slice(0, 2).map((tank) => ({
         x: Number(tank?.x),
         y: Number(tank?.y),
@@ -688,6 +725,7 @@
   function sendSnapshot() {
     if (!NET.active || NET.slot !== 0) return;
     const snapshot = {
+      t: Math.round(performance.now()),
       tanks: tanks.slice(0, 2).map(pickTankState),
       shots: shots.slice(0, 100).map((shot) => pickFields(shot, SHOT_FIELDS)),
       nextShotId: NET.nextShotId,
@@ -733,6 +771,7 @@
           if (NET.slot === 1 && !NET.restoring && state.alive) {
             const { x, y, a, px, py, pa, lx, ly, ...rest } = state;
             Object.assign(tank, rest);
+            state.t = data.t;
             setTarget(index, state, seq);
           } else Object.assign(tank, state);
           if (previousAlive[index] && !tank.alive && NET.slot !== 0) {
@@ -859,9 +898,20 @@
       // The host alone advances gameplay. The guest only renders host state.
       if (NET.slot !== 0) { guestStep(delta); return; }
       NET.inSimulation = true;
+      const started = DEBUG ? performance.now() : 0;
       try { return withGameRandom(() => originalUpdate(delta)); }
-      finally { NET.inSimulation = false; }
+      finally { NET.inSimulation = false; if (DEBUG) { stats.updates++; stats.updateMs += performance.now() - started; } }
     };
+
+    if (DEBUG) {
+      const originalDraw = draw;
+      draw = function (time) {
+        const started = performance.now();
+        originalDraw(time);
+        stats.draws++;
+        stats.drawMs += performance.now() - started;
+      };
+    }
 
     const originalNextRound = nextRound;
     NET.coreNextRound = originalNextRound;

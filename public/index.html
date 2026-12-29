@@ -1396,7 +1396,8 @@ const skins={},skin=(c,k)=>skins[c+k]||(skins[c+k]=new THREE.MeshStandardMateria
 function attachWall(q){const[x,y,w,h,hp]=q;q[5]=[mesh(boxG(w,34,h),skin(hp?'#a8693a':T.w,hp?1:0),x+w/2,17,y+h/2),mesh(boxG(w+1,4,h+1),skin(hp?'#e0a05a':'#e8dcc0',2),x+w/2,28,y+h/2),mesh(boxG(w+4,6,h+4),skin(hp?'#c98545':T.t,2),x+w/2,37,y+h/2)];level.add(...q[5]);return q}
 function syncOnlineWalls(states){if(!Array.isArray(states))return;const signature=w=>w.slice(0,4).join('|'),wanted=new Map(states.map(w=>[signature(w),w])),dynamic=walls.filter(w=>!Array.isArray(w[5])),kept=[];
  for(const old of walls.filter(w=>Array.isArray(w[5]))){const state=wanted.get(signature(old));if(!state){level.remove(...old[5]);continue}old[4]=state[4]||0;const scale=Math.pow(.72,Math.max(0,3-(old[4]||3)));for(const m of old[5])m.scale.y=scale;kept.push(old);wanted.delete(signature(old))}
- for(const state of wanted.values()){const q=state.slice(0,5);attachWall(q);kept.push(q)}walls=[...kept,...dynamic];ren.shadowMap.needsUpdate=true}
+ for(const state of wanted.values()){const q=state.slice(0,5);attachWall(q);kept.push(q)}walls=[...kept,...dynamic];const key=walls.map(w=>w.slice(0,5).join()).join(';');if(key!==wallKey){wallKey=key;ren.shadowMap.needsUpdate=true}}
+let wallKey='';
 const boxes={},boxG=(w,h,d)=>{const key=w+'_'+h+'_'+d;if(boxes[key])return boxes[key];const g=new THREE.BoxGeometry(w,h,d),uv=g.attributes.uv,f=[[d,h],[d,h],[w,d],[w,d],[w,h],[w,h]];
  for(let i=0;i<uv.count;i++){const[a,b]=f[i/4|0];uv.setXY(i,uv.getX(i)*a/64,uv.getY(i)*b/64)}return boxes[key]=g};
 // joins static parts into one mesh (fewer draw calls)
@@ -3761,6 +3762,7 @@ el('onBtn').onclick=()=>{mode(false);el('online').hidden=false;el('menu').inert=
 el('onBack').onclick=()=>{el('online').hidden=true;el('menu').inert=false;el('onBtn').focus()};
 })();
 </script>
-<script src="./maze-online-client.js?v=5" defer></script>
+<script src="./net-motion.js?v=1" defer></script>
+<script src="./maze-online-client.js?v=6" defer></script>
 </body>
 </html>

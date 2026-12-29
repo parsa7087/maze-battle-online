@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { strict as assert } from 'node:assert';
+import '../public/net-motion.js';
 
 const client = readFileSync(new URL('../public/maze-online-client.js', import.meta.url), 'utf8');
 const block = client.slice(client.indexOf('const inbox ='), client.indexOf('function applyPose'));
@@ -9,9 +10,9 @@ assert.ok(block.includes('function guestStep'));
 let time = 0, queued = null;
 const applied = [];
 const tanks = [{ x: 0, y: 0, a: 0, alive: 1 }, { x: 0, y: 0, a: 0, alive: 1 }];
-const api = new Function('NET', 'tanks', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'applySnapshot',
+const api = new Function('NetMotion', 'NET', 'tanks', 'performance', 'requestAnimationFrame', 'cancelAnimationFrame', 'applySnapshot',
   `${block}; return { queueState, flushState, setTarget, guestStep, inbox, stats };`)(
-  { active: true }, tanks, { now: () => time },
+  globalThis.NetMotion, { active: true, slot: 0 }, tanks, { now: () => time },
   (fn) => { queued = fn; return 1; }, () => { queued = null; },
   (d) => applied.push(['snapshot', d]));
 

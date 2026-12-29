@@ -1,0 +1,97 @@
+// Visual-only movement synchronization for the guest. The host remains authoritative.
+(function (root) {
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const turn = (from, to) => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+  function createTimeline() {
+    let samples = [], offset = null, jitter = 0, interval = 50, delay = 100, lastNow = 0, lastT = 0;
+    const reset = () => { samples = []; offset = null; jitter = 0; delay = 100; lastT = 0; };
+    return {
+      reset,
+      get delay() { return delay; },
+      get jitter() { return jitter; },
+      get size() { return samples.length; },
+      push(state, t, recv) {
+        const last = samples[samples.length - 1];
+        if (last && t < last.t - 1000) reset();
+        else if (last && t <= last.t) return false;
+        const d = recv - t;
+        offset = offset === null ? d : Math.min(d, offset + (recv - lastNow) * 0.01);
+        jitter = Math.max(d - offset, jitter * 0.97);
+        if (samples.length) interval += (clamp(t - samples[samples.length - 1].t, 1, 250) - interval) * 0.1;
+        lastNow = recv;
+        samples.push({ t, x: state.x, y: state.y, a: state.a, vx: state.vx || 0, vy: state.vy || 0 });
+        if (samples.length > 32) samples.shift();
+        return true;
+      },
+      sample(now, dt) {
+        if (!samples.length) return null;
+        const want = clamp(interval + jitter + 10, 60, 250);
+        delay += clamp(want - delay, -dt * 50, dt * 200);
+        const t = lastT = Math.max(lastT, now - offset - delay);
+        let i = samples.length - 1;
+        while (i > 0 && samples[i - 1].t > t) i--;
+        const b = samples[i], a = samples[i - 1];
+        if (a && t < b.t) {
+          if (Math.hypot(b.x - a.x, b.y - a.y) > 80) return a;
+          const k = clamp((t - a.t) / (b.t - a.t), 0, 1);
+          return { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k, a: a.a + turn(a.a, b.a) * k };
+        }
+        const ahead = clamp(t - b.t, 0, 80) / 1000;
+        return { x: b.x + b.vx * ahead, y: b.y + b.vy * ahead, a: b.a };
+      },
+    };
+  }
+
+  function drive(tank, input, dt, env) {
+    let u = (input.u ? 1 : 0) - (input.d ? 0.7 : 0);
+    tank.om = (tank.om || 0) + (((input.r ? 1 : 0) - (input.l ? 1 : 0)) * 3 * env.trn - (tank.om || 0)) * Math.min(1, dt * 8);
+    tank.a += tank.om * dt;
+    if (input.m) {
+      const f = turn(tank.a, input.a), max = env.turnRate * env.trn * dt;
+      tank.a += clamp(f, -max, max);
+      u = input.m * Math.max(0, Math.cos(f));
+    }
+    const c = Math.cos(tank.a), s = Math.sin(tank.a);
+    const top = u * (env.sand ? 0.52 : 1) * (env.fast ? 260 : 175) * env.spd * (1 - Math.min(0.22, Math.abs(tank.om) * 0.07));
+    let f = tank.vx * c + tank.vy * s, side = tank.vy * c - tank.vx * s;
+    const rate = (top * f < 0 || Math.abs(top) < Math.abs(f) ? 620 : 390) * (env.fast ? 1.35 : 1) * env.acc
+      * (Math.abs(top) > Math.abs(f) ? 1.3 - 0.65 * Math.min(1, Math.abs(f) / 175) : 1) * dt;
+    f += clamp(top - f, -rate, rate);
+    side *= Math.exp(-dt * 10);
+    tank.vx = c * f - s * side;
+    tank.vy = s * f + c * side;
+    for (let h = 0; h < 3; h++) { tank.x += tank.vx * dt / 3; tank.y += tank.vy * dt / 3; env.push(tank); }
+  }
+
+  function createPredictor() {
+    let me = null, history = [], error = { x: 0, y: 0, a: 0 };
+    const reset = () => { me = null; history = []; error = { x: 0, y: 0, a: 0 }; };
+    const snap = (s) => { reset(); me = { x: s.x, y: s.y, a: s.a, vx: s.vx || 0, vy: s.vy || 0, om: 0 }; };
+    return {
+      reset,
+      confirm(state, seenAt) {
+        if (!me) return snap(state);
+        const past = history.find((h) => h.time >= seenAt) || history[history.length - 1] || me;
+        error = { x: state.x - past.x, y: state.y - past.y, a: turn(past.a, state.a) };
+        if (Math.hypot(error.x, error.y) > 80) snap(state);
+      },
+      step(input, dt, now, env) {
+        if (!me) return null;
+        for (let left = Math.min(dt, 0.1); left > 1e-4; left -= 1 / 60) drive(me, input, Math.min(left, 1 / 60), env);
+        const k = 1 - Math.exp(-dt * 6);
+        for (const key of ['x', 'y', 'a']) {
+          const fix = error[key] * k;
+          me[key] += fix;
+          error[key] -= fix;
+          for (const h of history) h[key] += fix;
+        }
+        history.push({ time: now, x: me.x, y: me.y, a: me.a });
+        while (history.length && history[0].time < now - 1500) history.shift();
+        return me;
+      },
+    };
+  }
+
+  root.NetMotion = { createTimeline, createPredictor, drive };
+})(globalThis);
