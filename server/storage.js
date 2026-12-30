@@ -96,10 +96,16 @@ async function readJsonBody(req, maxBytes = 4096) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
 }
 function clientIp(req) {
-  // Trust only the socket peer by default. Set TRUST_PROXY=1 only behind a trusted reverse proxy.
+  // Gerdoo appends the address observed by its trusted gateway to the RIGHT
+  // side of X-Forwarded-For. Never trust values supplied on the left by clients.
+  // Keep proxy trust disabled by default for deployments outside that setup.
   if (process.env.TRUST_PROXY === '1') {
-    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
-    if (forwarded) return forwarded.slice(0, 64);
+    const forwarded = String(req.headers['x-forwarded-for'] || '')
+      .split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const trustedAddress = forwarded.at(-1);
+    if (trustedAddress && trustedAddress.length <= 64) return trustedAddress;
   }
   return String(req.socket.remoteAddress || 'unknown').slice(0, 64);
 }
