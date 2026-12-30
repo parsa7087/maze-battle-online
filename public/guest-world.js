@@ -111,7 +111,7 @@
     const ahead = (simT - data.t) / 1000 * gameSpeed();
 
     tracked.shots = shots.slice();
-    for (const, of tracked.shots) {
+    for (const s of tracked.shots) {
       const n = s.net || (s.net = {});
       const sim = n.sim || (n.sim = {});
       sim.x = s.x; sim.y = s.y; sim.vx = s.vx; sim.vy = s.vy; sim.z = s.z; sim.vz = s.vz;
