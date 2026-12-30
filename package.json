@@ -13,7 +13,7 @@
     "deploy": "wrangler deploy",
     "start:iran": "node server/index.js",
     "check:iran": "node server/smoke-check.mjs",
-    "check": "node --check src/index.js && node --check public/maze-online-client.js && node scripts/smoke-check.mjs && node scripts/guest-sync.test.mjs && node --check public/net-motion.js && node scripts/net-motion.test.mjs && node --check public/guest-world.js && node scripts/guest-world.test.mjs && node --check server/index.js && node --check server/protocol.js && node --check server/storage.js && node --check server/smoke-check.mjs && node server/smoke-check.mjs"
+    "check": "node --check src/index.js && node --check public/maze-online-client.js && node scripts/smoke-check.mjs && node scripts/guest-sync.test.mjs && node --check public/net-motion.js && node scripts/net-motion.test.mjs && node --check public/guest-world.js && node scripts/guest-world.test.mjs && node --check public/guest-fx.js && node scripts/guest-fx.test.mjs && node --check server/index.js && node --check server/protocol.js && node --check server/storage.js && node --check server/smoke-check.mjs && node server/smoke-check.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"
