@@ -25,6 +25,10 @@ jobs:
         run: npm install --no-audit --no-fund
       - name: Run project checks
         run: npm run check
+      - name: Validate Docker image
+        run: docker build --pull -t maze-battle-iran-pilot:ci .
+      - name: Validate Docker Compose configuration
+        run: docker compose --env-file .env.example config --quiet
 
   deploy:
     name: Deploy to Cloudflare Workers

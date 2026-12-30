@@ -19,6 +19,8 @@
       get delay() { return delay; },
       get jitter() { return jitter; },
       get size() { return samples.length; },
+      // Best estimate of the sender's clock (ms) at local time `now`.
+      hostNow(now) { return offset === null ? null : now - offset; },
       push(state, t, recv) {
         const last = samples[samples.length - 1];
         if (last && t < last.t - 1000) reset();

@@ -702,6 +702,8 @@
     Object.assign(inbox, { snapshot: null, frame: 0, targets: [null, null], confirmed: 0, last: 0 });
     timelines.forEach((line) => line.reset());
     predictor.reset();
+    globalThis.GuestWorld?.reset();
+    globalThis.GuestFx?.reset();
   }
 
   function setTarget(index, state, seq = ++inbox.rx) {
@@ -728,6 +730,7 @@
   }
 
   function guestStep(delta) {
+    flushState(); // apply a waiting snapshot before this frame is drawn, not after it
     const time = now();
     const dt = inbox.last ? Math.min(0.1, Math.max(0, (time - inbox.last) / 1000)) : delta;
     inbox.last = time;
@@ -743,6 +746,9 @@
       tank.y = view.y;
       tank.a = view.a;
     }
+    globalThis.GuestWorld?.step(timelines[0].hostNow(time));
+    globalThis.GuestWorld?.effectsStep(delta);
+    globalThis.GuestFx?.step(delta);
   }
 
   function applyPose(data) {
@@ -780,7 +786,7 @@
       }
     }, 50);
     NET.snapshotTimer = setInterval(() => {
-      if (NET.active && NET.connected && NET.slot === 0) sendSnapshot();
+      if (NET.active && NET.connected && NET.slot === 0 && performance.now() - NET.lastSnapshotAt >= SHOT_SNAPSHOT_GAP_MS) sendSnapshot();
     }, 100);
     // A compact transform-only stream keeps the guest's view smooth even
     // between the larger authoritative world snapshots.
@@ -842,12 +848,24 @@
     }
   }
 
+  // During the final-blow replay the host's tanks and shots hold replayed
+  // values. The guest runs its own replay, so it must receive the real ones.
+  function liveTanks() {
+    const saved = typeof cine !== 'undefined' && cine?.saved;
+    return tanks.slice(0, 2).map((tank, index) => {
+      const real = saved && saved[index];
+      return real ? { ...tank, x: real.x, y: real.y, a: real.a, alive: real.alive } : tank;
+    });
+  }
+
+  const liveShots = () => (typeof cine !== 'undefined' && cine?.saved ? cine.live : shots);
+
   function sendPose() {
     if (!NET.active || !NET.connected || NET.slot !== 0 || tanks.length < 2) return;
     const pose = {
       t: Math.round(performance.now()),
       moveSeq: Number.isSafeInteger(NET.lastMoveSeq) ? NET.lastMoveSeq : 0,
-      tanks: tanks.slice(0, 2).map((tank) => ({
+      tanks: liveTanks().map((tank) => ({
         x: Number(tank?.x),
         y: Number(tank?.y),
         a: Number(tank?.a),
@@ -861,12 +879,25 @@
     }
   }
 
+  // A shot that appears or disappears is sent at once (at most 20 snapshots/s),
+  // so the guest does not see it up to 100 ms late.
+  const SHOT_SNAPSHOT_GAP_MS = 50;
+  let sentShots = '';
+  const shotSignature = () => `${shots.length}:${NET.nextShotId}`;
+
+  function publishShotChange() {
+    if (!NET.connected || shotSignature() === sentShots) return;
+    if (performance.now() - NET.lastSnapshotAt >= SHOT_SNAPSHOT_GAP_MS) sendSnapshot();
+  }
+
   function sendSnapshot() {
     if (!NET.active || NET.slot !== 0) return;
+    NET.lastSnapshotAt = performance.now();
+    sentShots = shotSignature();
     const snapshot = {
       t: Math.round(performance.now()),
-      tanks: tanks.slice(0, 2).map(pickTankState),
-      shots: shots.slice(0, 100).map((shot) => pickFields(shot, SHOT_FIELDS)),
+      tanks: liveTanks().map(pickTankState),
+      shots: liveShots().slice(0, 100).map((shot) => pickFields(shot, SHOT_FIELDS)),
       nextShotId: NET.nextShotId,
       mapSeed: NET.roundSeed >>> 0,
       barrels: barrels.slice(0, 12).map((barrel) => ({ id: barrel.id, ...pickFields(barrel, ['x', 'y', 'vx', 'vy', 'fuse', 'dead']) })),
@@ -893,6 +924,8 @@
 
   function applySnapshot(data, seq) {
     if (!data || !Array.isArray(data.tanks)) return;
+    // Late snapshots of a finished round would overwrite the guest's replay.
+    if (NET.slot === 1 && !NET.restoring && typeof cine !== 'undefined' && cine && data.over > 0) return;
     NET.applyingRemote = true;
     try {
       // A hard refresh recreates the current round's arena from its own map seed,
@@ -904,6 +937,8 @@
       }
       const previousAlive = tanks.slice(0, 2).map((tank) => !!tank?.alive);
       const previousOver = Number(over) || 0;
+      const smoothWorld = NET.slot === 1 && !NET.restoring;
+      if (smoothWorld) globalThis.GuestWorld?.capture();
       data.tanks.forEach((state, index) => {
         if (tanks[index] && state) {
           const tank = tanks[index];
@@ -958,7 +993,9 @@
         const winner = tanks.find((tank) => tank?.alive) || null;
         startCine(winner);
       }
+      if (smoothWorld) globalThis.GuestWorld?.reconcile(data, timelines[0].hostNow(now()));
       if (typeof syncOnlineEnvironment === 'function') syncOnlineEnvironment(0.1);
+      if (smoothWorld) globalThis.GuestFx?.observe(data);
       const hudKey = JSON.stringify([score, round_, tanks.map((tank) => [tank.i, tank.wp, tank.card])]);
       if (hudKey !== NET.hudKey) { NET.hudKey = hudKey; hud(); }
       if (NET.restoring) { NET.restoring = false; NET.resuming = false; }
@@ -1044,7 +1081,7 @@
       NET.inSimulation = true;
       const started = DEBUG ? performance.now() : 0;
       try { return withGameRandom(() => originalUpdate(delta)); }
-      finally { NET.inSimulation = false; if (DEBUG) { stats.updates++; stats.updateMs += performance.now() - started; } }
+      finally { publishShotChange(); NET.inSimulation = false; if (DEBUG) { stats.updates++; stats.updateMs += performance.now() - started; } }
     };
 
     if (DEBUG) {

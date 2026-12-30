@@ -1,0 +1,4 @@
+{$MAZE_DOMAIN} {
+  encode zstd gzip
+  reverse_proxy maze-battle:8080
+}
